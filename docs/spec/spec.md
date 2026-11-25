@@ -478,8 +478,8 @@ public function main() returns error? {
     );
 
     transaction {
-        check producer->send({payload: "order-1", persistent: true, priority: 7});
-        check producer->send({payload: "order-2", properties: {"region": "APAC"}});
+        check producer->send("order-1", persistent = true, priority = 7);
+        check producer->send("order-2", properties = {"region": "APAC"});
         check commit;
     }
     check producer->close();

@@ -168,44 +168,67 @@ public type CertKey record {|
     string keyPassword?;
 |};
 
-# Represents a message sent to or received from an ActiveMQ broker.
+# The optional settings of a message to send.
 #
-# + messageId - Unique identifier assigned to the message by the JMS provider. Ignored on send
+# + correlationId - Identifier used to correlate this message with another
+# + replyTo - Queue or topic where replies should be sent
+# + persistent - `true` to survive broker restarts, `false` to send faster without persistence
+# + 'type - Application-defined message type, used for classification and filtering
+# + expiry - Timestamp (in milliseconds since epoch) when the message expires, or 0 if it doesn't
+#            expire
+# + priority - Message priority level (0-9)
+# + properties - Application-specific properties attached to the message. A `byte[]` value is
+#                dropped with a logged warning, because JMS message properties don't support byte
+#                arrays
+# + scheduledDelay - Delay in milliseconds before the first delivery. Scheduling requires
+#                    `schedulerSupport="true"` in the broker configuration
+# + scheduledPeriod - Period in milliseconds between deliveries
+# + scheduledRepeat - Number of additional deliveries after the first. `-1` repeats forever
+# + scheduledCron - Cron expression controlling the delivery schedule. Overrides the other schedule
+#                   settings
+public type SendOptions record {|
+    string correlationId?;
+    Destination replyTo?;
+    boolean persistent?;
+    string 'type?;
+    int expiry?;
+    int priority?;
+    map<Property> properties?;
+    int scheduledDelay?;
+    int scheduledPeriod?;
+    int scheduledRepeat?;
+    string scheduledCron?;
+|};
+
+# Represents a message received from an ActiveMQ broker.
+#
+# + messageId - Unique identifier assigned to the message by the JMS provider
 # + timestamp - The time when the message was handed to the provider to be sent (in milliseconds
-#               since epoch). Ignored on send
+#               since epoch)
 # + correlationId - Optional identifier used to correlate this message with another (typically used
 #                   in request-reply patterns)
 # + replyTo - Queue or topic where replies should be sent
-# + destination - Queue or topic where the message was sent. Ignored on send; pass the destination
-#                 to `MessageProducer.send` or configure a default on the producer
+# + destination - Queue or topic where the message was sent
 # + persistent - Message delivery mode: true for persistent (survives broker restarts), false for
 #                non-persistent (faster but may be lost on broker failure)
 # + redelivered - Indicates whether this message is being redelivered after a previous delivery
-#                 attempt failed. Ignored on send
+#                 attempt failed
 # + 'type - Message type identifier string (provider-specific or application-defined) used for
 #           message classification and filtering
 # + expiry - Timestamp (in milliseconds since epoch) when the message expires, or 0 if it doesn't
 #            expire
 # + deliveryTime - The earliest time when the message can be delivered to a consumer (in
-#                  milliseconds since epoch), or 0 if no delivery delay. Ignored on send; use
-#                  `scheduledDelay` to delay delivery
+#                  milliseconds since epoch), or 0 if no delivery delay
 # + priority - Message priority level (0-9, where 0-4 is normal priority and 5-9 is expedited
 #              priority)
-# + userId - Identifier of the user who sent the message (if available from the broker). Ignored
-#            on send
+# + userId - Identifier of the user who sent the message (if available from the broker)
 # + format - Format identifier of the message payload: "text" for a `TextMessage`, "binary" for a
-#            `BytesMessage`, or "unknown" otherwise. Ignored on send
-# + properties - Application-specific custom properties attached to the message. On send, a
-#                `byte[]` value is dropped with a logged warning, because JMS message properties
-#                don't support byte arrays
-# + payload - The message content. On send, the runtime type determines the JMS message produced
-#             (`string`/`xml` → `TextMessage`, `byte[]` → `BytesMessage`, `map`/record → `MapMessage`,
-#             other `anydata` → `BytesMessage` containing JSON). In a map or record, only `string`,
-#             `int`, `float`, `boolean`, `byte` and `byte[]` values are kept; `()` values are dropped
-#             silently and others with a warning, so the payload may be incomplete. On receive, it's
-#             `byte[]` for a `TextMessage` or `BytesMessage` and `map<classic:Property>` for a
-#             `MapMessage`, unless narrowed via `MessageConsumer.receive`'s `typedesc<Message> T`
-#             parameter or the `onMessage` parameter
+#            `BytesMessage`, or "unknown" otherwise
+# + properties - Application-specific custom properties attached to the message. Values are
+#                restricted to the types the JMS specification allows as message properties
+# + payload - The message content. It's `byte[]` for a `TextMessage` or `BytesMessage` and
+#             `map<classic:Property>` for a `MapMessage`, unless narrowed via
+#             `MessageConsumer.receive`'s `typedesc<Message> T` parameter or the `onMessage` parameter
 # + scheduledDelay - Delay in milliseconds before the broker first delivers the message.
 #                   Requires `schedulerSupport="true"` in the ActiveMQ broker configuration.
 # + scheduledPeriod - Period in milliseconds between repeated deliveries. Use together
