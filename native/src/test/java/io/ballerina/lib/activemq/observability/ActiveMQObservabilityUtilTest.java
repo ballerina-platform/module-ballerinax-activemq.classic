@@ -1,0 +1,108 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com)
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package io.ballerina.lib.activemq.observability;
+
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
+import org.apache.activemq.command.ActiveMQQueue;
+import org.apache.activemq.command.ActiveMQTempQueue;
+import org.apache.activemq.command.ActiveMQTempTopic;
+import org.apache.activemq.command.ActiveMQTopic;
+import org.testng.annotations.DataProvider;
+import org.testng.annotations.Test;
+
+import static org.testng.Assert.assertEquals;
+
+public class ActiveMQObservabilityUtilTest {
+
+    @DataProvider
+    public Object[][] remoteAddresses() {
+        return new Object[][] {
+                // As TcpTransport.getRemoteAddress formats them; the SSL transport inherits it.
+                {"tcp://127.0.0.1:61616", "127.0.0.1", "61616"},
+                {"tcp://10.0.0.5:61617", "10.0.0.5", "61617"},
+                {"tcp://0:0:0:0:0:0:0:1:61616", "0:0:0:0:0:0:0:1", "61616"},
+                {"tcp://fe80:0:0:0:0:0:0:1%eth0:61616", "fe80:0:0:0:0:0:0:1%eth0", "61616"},
+                {"vm://localhost", "localhost", "none"},
+                {"", "none", "none"},
+                {null, "none", "none"},
+        };
+    }
+
+    @Test(dataProvider = "remoteAddresses")
+    public void remoteAddressIsSplitIntoAddressAndPort(String remoteAddress, String address, String port) {
+        assertEquals(ActiveMQObservabilityUtil.parseRemoteAddress(remoteAddress), new ServerEndpoint(address, port));
+    }
+
+    @Test
+    public void destinationTemplateDropsOptions() {
+        assertEquals(ActiveMQObservabilityUtil.destinationTemplate(new ActiveMQQueue("orders?consumer.exclusive=true")),
+                "orders");
+        assertEquals(ActiveMQObservabilityUtil.destinationTemplate("orders?consumer.exclusive=true"), "orders");
+    }
+
+    @Test
+    public void destinationTemplateKeepsWildcards() {
+        assertEquals(ActiveMQObservabilityUtil.destinationTemplate(new ActiveMQTopic("orders.>")), "orders.>");
+        assertEquals(ActiveMQObservabilityUtil.destinationTemplate(new ActiveMQTopic("orders.*.eu")), "orders.*.eu");
+    }
+
+    @Test
+    public void temporaryDestinationsShareOneTemplate() {
+        assertEquals(ActiveMQObservabilityUtil.destinationTemplate(new ActiveMQTempQueue("ID:host-1:1:1")),
+                "temporary_queue");
+        assertEquals(ActiveMQObservabilityUtil.destinationTemplate(new ActiveMQTempTopic("ID:host-1:1:2")),
+                "temporary_topic");
+        assertEquals(ActiveMQObservabilityUtil.destinationName(new ActiveMQTempQueue("ID:host-1:1:1")),
+                "ID:host-1:1:1");
+    }
+
+    @Test
+    public void destinationKindIsQueueOrTopic() {
+        assertEquals(ActiveMQObservabilityUtil.destinationKind(new ActiveMQQueue("orders")), "queue");
+        assertEquals(ActiveMQObservabilityUtil.destinationKind(new ActiveMQTempQueue("ID:host-1:1:1")), "queue");
+        assertEquals(ActiveMQObservabilityUtil.destinationKind(new ActiveMQTopic("orders")), "topic");
+        assertEquals(ActiveMQObservabilityUtil.destinationKind(null), "none");
+    }
+
+    @Test
+    public void consumerGroupOfDurableSubscriptionIsItsName() {
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup("orders", "billing"), "billing");
+    }
+
+    @Test
+    public void consumerGroupOfVirtualTopicConsumerIsItsGroup() {
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup("Consumer.A.VirtualTopic.orders", null), "A");
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup("Consumer.billing.VirtualTopic.orders.eu", null),
+                "billing");
+    }
+
+    @Test
+    public void consumerGroupIsNoneOtherwise() {
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup("orders", null), "none");
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup("orders", ""), "none");
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup("Consumer.A.orders", null), "none");
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup("Consumer..VirtualTopic.orders", null), "none");
+        assertEquals(ActiveMQObservabilityUtil.consumerGroup(null, null), "none");
+    }
+
+    @Test
+    public void errorTypeIsNoneWithoutAnError() {
+        assertEquals(ActiveMQObservabilityUtil.errorType(null), "none");
+    }
+}

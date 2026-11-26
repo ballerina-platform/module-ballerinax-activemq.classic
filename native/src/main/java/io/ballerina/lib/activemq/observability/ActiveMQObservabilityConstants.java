@@ -1,0 +1,108 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com)
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package io.ballerina.lib.activemq.observability;
+
+/**
+ * Tag keys and values of the Observability Standard for Event Integrations, as the ActiveMQ connector uses them.
+ *
+ * @since 0.1.0
+ */
+public final class ActiveMQObservabilityConstants {
+
+    static final String CONNECTOR_NAME = "activemq.classic";
+
+    // Universal and identity tags.
+    static final String TAG_ERROR_TYPE = "error.type";
+    static final String TAG_SERVER_ADDRESS = "server.address";
+    static final String TAG_SERVER_PORT = "server.port";
+    static final String TAG_MODULE = "module";
+    static final String TAG_PROTOCOL = "protocol";
+    static final String TAG_TYPE = "type";
+    static final String TAG_DIRECTION = "direction";
+
+    // Destination tags.
+    static final String TAG_DESTINATION_TEMPLATE = "destination.template";
+    static final String TAG_DESTINATION_KIND = "destination.kind";
+    static final String TAG_DESTINATION_NAME = "destination.name";
+    static final String TAG_CONSUMER_GROUP = "consumer.group";
+    static final String TAG_DESTINATION_PARTITION = "destination.partition";
+
+    // Classification tags.
+    static final String TAG_EVENT_STAGE = "event.stage";
+    static final String TAG_EVENT_OUTCOME = "event.outcome";
+    static final String TAG_EVENT_OUTCOME_REASON = "event.outcome_reason";
+    static final String TAG_HANDLER_NAME = "handler.name";
+    static final String TAG_EVENT_TYPE = "event.type";
+    static final String TAG_EVENT_BACKFILL = "event.backfill";
+
+    // Event-scoped tags: on spans only, never on metrics.
+    static final String TAG_EVENT_ID = "event.id";
+    static final String TAG_EVENT_CORRELATION_ID = "event.correlation_id";
+    static final String TAG_EVENT_SIZE = "event.size";
+    static final String TAG_EVENT_KEY = "event.key";
+    static final String TAG_EVENT_CREATED = "event.created";
+    static final String TAG_EVENT_REDELIVERY_COUNT = "event.redelivery_count";
+
+    // The value of a tag that has nothing to report, so that every series of a metric has the same keys.
+    static final String NONE = "none";
+
+    static final String MODULE_ORG = "ballerinax";
+    static final String MODULE_ACTIVEMQ = "activemq.classic";
+    static final String PROTOCOL_JMS = "jms";
+    static final String TYPE_CLIENT = "client";
+    static final String TYPE_LISTENER = "listener";
+    static final String DIRECTION_INBOUND = "inbound";
+    static final String DIRECTION_OUTBOUND = "outbound";
+
+    static final String DESTINATION_KIND_QUEUE = "queue";
+    static final String DESTINATION_KIND_TOPIC = "topic";
+    static final String TEMPORARY_QUEUE = "temporary_queue";
+    static final String TEMPORARY_TOPIC = "temporary_topic";
+    // ActiveMQ's default virtual topic naming: consumers read Consumer.<group>.VirtualTopic.<name>.
+    static final String VIRTUAL_TOPIC_CONSUMER_PREFIX = "Consumer.";
+    static final String VIRTUAL_TOPIC_PREFIX = "VirtualTopic.";
+
+    static final String ERROR_TYPE_OTHER = "_OTHER";
+
+    static final String EVENT_TYPE_MESSAGE = "message";
+
+    static final String STAGE_RECEIVED = "received";
+    static final String STAGE_PUBLISHED = "published";
+    static final String STAGE_SETTLED = "settled";
+
+    static final String OUTCOME_SUCCESS = "success";
+    static final String OUTCOME_FAILURE = "failure";
+    static final String OUTCOME_ACCEPTED = "accepted";
+    static final String OUTCOME_RELEASED = "released";
+    static final String OUTCOME_DEAD_LETTERED = "dead_lettered";
+
+    public static final String REASON_VALIDATION_FAILED = "validation_failed";
+    static final String REASON_ACK_FAILED = "ack_failed";
+    static final String REASON_COMMIT_FAILED = "commit_failed";
+    static final String REASON_REDELIVERY_EXHAUSTED = "redelivery_exhausted";
+
+    // W3C Trace Context fields, carried as JMS string properties.
+    static final String TRACEPARENT = "traceparent";
+    static final String TRACESTATE = "tracestate";
+
+    static final int MAX_TRACKED_DELIVERIES = 10000;
+
+    private ActiveMQObservabilityConstants() {
+    }
+}
