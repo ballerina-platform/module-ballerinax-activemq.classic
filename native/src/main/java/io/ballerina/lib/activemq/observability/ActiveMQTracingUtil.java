@@ -406,12 +406,56 @@ public final class ActiveMQTracingUtil {
         DELIVERIES.remove(session);
     }
 
+    /**
+     * Links to the span of a send inside a transaction block, for the block's commit or rollback span.
+     *
+     * @param environment the environment of the send
+     * @param destination the destination of the send
+     * @param message     the sent message
+     * @return the link, or an empty list when the send isn't traced
+     */
+    public static List<ActiveMQSpanLink> sendLinks(Environment environment, Destination destination,
+                                                   Message message) {
+        try {
+            BSpan span = tracedSpan(environment);
+            if (span == null || !ActiveMQSpanLink.isSupported()) {
+                return List.of();
+            }
+            return List.of(new ActiveMQSpanLink(span.extractContextAsHttpHeaders(),
+                    linkAttributes(message.getJMSMessageID(), destinationName(destination))));
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to link an ActiveMQ send to its transaction", t);
+            return List.of();
+        }
+    }
+
+    // The messages a transaction block's commit or rollback settled for one session.
+    static List<SettledMessage> settleBlock(Session session, ActiveMQTransactionTrace.Outcome outcome)
+            throws JMSException {
+        Deliveries deliveries = DELIVERIES.get(session);
+        return deliveries == null ? List.of()
+                : settledByBlock(deliveries.settleAll(), deliveries.maxRedeliveries(), outcome);
+    }
+
+    static List<SettledMessage> settledByBlock(List<UnsettledMessage> unsettled, int maxRedeliveries,
+                                               ActiveMQTransactionTrace.Outcome outcome) throws JMSException {
+        return switch (outcome) {
+            case COMMITTED -> settledAs(unsettled, false, ActiveMQObservabilityConstants.NONE);
+            case COMMIT_FAILED -> settledAs(unsettled, true, ActiveMQObservabilityConstants.REASON_COMMIT_FAILED);
+            case ROLLED_BACK -> rolledBack(unsettled, maxRedeliveries, null, ActiveMQObservabilityConstants.NONE);
+        };
+    }
+
     private static List<SettledMessage> settled(Deliveries deliveries, boolean failed, String failureReason) {
+        return settledAs(deliveries.settleAll(), failed, failureReason);
+    }
+
+    private static List<SettledMessage> settledAs(List<UnsettledMessage> unsettled, boolean failed,
+                                                  String failureReason) {
         String outcome = failed ? ActiveMQObservabilityConstants.OUTCOME_RELEASED
                 : ActiveMQObservabilityConstants.OUTCOME_ACCEPTED;
         String reason = failed ? failureReason : ActiveMQObservabilityConstants.NONE;
-        return deliveries.settleAll().stream()
-                .map(message -> message.settled(outcome, reason)).toList();
+        return unsettled.stream().map(message -> message.settled(outcome, reason)).toList();
     }
 
     // All the messages a rollback hands back share its outcome, which the most recent one decides.
@@ -477,7 +521,7 @@ public final class ActiveMQTracingUtil {
     }
 
     // One message: its outcome is the span's. Several: one settled event each, since a span has one outcome.
-    private static void tagSettlement(BSpan span, List<SettledMessage> settled) {
+    static void tagSettlement(BSpan span, List<SettledMessage> settled) {
         Map<String, String> tags = new HashMap<>();
         tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.STAGE_SETTLED);
         if (settled.size() == 1) {
@@ -495,7 +539,7 @@ public final class ActiveMQTracingUtil {
 
     // A span has one parent but many links, so a settlement links to each message it settles. No link to the handler
     // of the settlement's own delivery: it is already the parent.
-    private static void linkSettled(BSpan span, List<SettledMessage> settled, Map<String, String> parentContext) {
+    static void linkSettled(BSpan span, List<SettledMessage> settled, Map<String, String> parentContext) {
         if (!ActiveMQSpanLink.isSupported()) {
             return;
         }

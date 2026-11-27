@@ -64,8 +64,8 @@ public final class ActiveMQObservabilityConstants {
     static final String MODULE_ORG = "ballerinax";
     static final String MODULE_ACTIVEMQ = "activemq.classic";
     static final String PROTOCOL_JMS = "jms";
-    static final String TYPE_CLIENT = "client";
-    static final String TYPE_LISTENER = "listener";
+    public static final String TYPE_CLIENT = "client";
+    public static final String TYPE_LISTENER = "listener";
     static final String DIRECTION_INBOUND = "inbound";
     static final String DIRECTION_OUTBOUND = "outbound";
 
@@ -98,6 +98,11 @@ public final class ActiveMQObservabilityConstants {
 
     // The span event of a message settled without a call of its own, or one of several settled by one call.
     static final String SPAN_EVENT_SETTLED = "settled";
+
+    // The connector's span for a transaction block's commit or rollback: <org>/<module>/Transaction:<action>.
+    static final String OBJECT_TRANSACTION = "Transaction";
+    static final String ACTION_COMMIT = "commit";
+    static final String ACTION_ROLLBACK = "rollback";
 
     // JMS-defined properties the tags are read from.
     static final String JMSX_GROUP_ID = "JMSXGroupID";

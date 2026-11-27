@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.producer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
 import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
 import io.ballerina.lib.activemq.util.MessageMapper;
@@ -64,7 +65,8 @@ public final class Actions {
             this.producer = producer;
             this.defaultDestination = defaultDestination;
             this.transactionContext = transacted
-                    ? new SessionTransactionContext(session, sessionLock, "producer", false) : null;
+                    ? new SessionTransactionContext(session, sessionLock, "producer", false,
+                    ActiveMQObservabilityConstants.TYPE_CLIENT) : null;
         }
     }
 
@@ -98,7 +100,7 @@ public final class Actions {
         traceCall(environment, producerState);
         Object result = execute(bProducer, "send message", state -> {
             // Must run on the calling strand.
-            BError transactionError = joinTransactionIfAny(state);
+            BError transactionError = joinTransactionIfAny(environment, state);
             if (transactionError != null) {
                 return transactionError;
             }
@@ -115,6 +117,11 @@ public final class Actions {
             state.producer.send(dest, jmsMsg, MessageMapper.getDeliveryMode(bMessage),
                     MessageMapper.getPriority(bMessage), MessageMapper.getTTL(bMessage));
             ActiveMQTracingUtil.traceSent(environment, jmsMsg);
+            if (state.transactionContext != null) {
+                // Published when the block commits, so the commit span links to the send.
+                state.transactionContext.addSpanLinks(environment,
+                        ActiveMQTracingUtil.sendLinks(environment, dest, jmsMsg));
+            }
             return null;
         });
         ActiveMQTracingUtil.traceSendOutcome(environment, result,
@@ -123,7 +130,7 @@ public final class Actions {
     }
 
     /** Joins the caller's transaction. A producer must be transacted inside one, and not transacted outside. */
-    private static BError joinTransactionIfAny(ProducerState state) {
+    private static BError joinTransactionIfAny(Environment environment, ProducerState state) {
         boolean inTransaction = TransactionResourceManager.getInstance().isInTransaction();
         SessionTransactionContext transactionContext = state.transactionContext;
         if (transactionContext == null) {
@@ -136,7 +143,7 @@ public final class Actions {
             return createError(ACTIVEMQ_ERROR, "A transacted producer can only send inside a transaction block. "
                     + "Its messages are delivered when the block commits.");
         }
-        return transactionContext.joinCurrentTransaction();
+        return transactionContext.joinCurrentTransaction(environment);
     }
 
     public static Object close(Environment environment, BObject bProducer) {
