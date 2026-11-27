@@ -18,13 +18,16 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.SettledMessage;
 import io.ballerina.runtime.observability.ObservabilityConstants;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.tracer.BSpan;
 import jakarta.jms.Connection;
 import jakarta.jms.Message;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -49,8 +52,8 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
 
     // Added to the handler span only: as observer context tags they would also tag the runtime's metrics.
     private final Map<String, String> spanTags = new HashMap<>();
-    // Set when the session settles the message itself, which it does once onMessage has it.
-    private boolean autoSettled = false;
+    // Messages settled without a call of their own while this handler had them: one settled event each.
+    private final List<SettledMessage> settledMessages = new ArrayList<>();
 
     /**
      * Creates the observer context of a handler call.
@@ -59,9 +62,10 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
      * @param service     the service the handler belongs to
      * @param handlerName {@code onMessage} or {@code onError}
      * @param message     the message being handled, or null when the call has none
+     * @param settled     the messages a rollback or recover settled before the handler was called
      */
     public ActiveMQDeliveryObserverContext(Connection connection, ObservedService service, String handlerName,
-                                           Message message) {
+                                           Message message, List<SettledMessage> settled) {
         try {
             standardTags(connection, ActiveMQObservabilityConstants.TYPE_LISTENER).forEach(this::addTag);
             addTag(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE,
@@ -70,7 +74,11 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
             spanTags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, service.destinationKind());
             spanTags.put(ActiveMQObservabilityConstants.TAG_CONSUMER_GROUP,
                     consumerGroup(service.destinationName(), service.subscriberName()));
-            if (message == null || !ObserveUtils.isTracingEnabled()) {
+            if (!ObserveUtils.isTracingEnabled()) {
+                return;
+            }
+            settledMessages.addAll(settled);
+            if (message == null) {
                 return;
             }
             Map<String, String> traceContext = traceContextOf(message);
@@ -87,7 +95,10 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
                         ActiveMQObservabilityConstants.NONE);
                 // The handler runs only once the payload is bound, and in the auto modes the session then
                 // acknowledges the message however the handler ends.
-                autoSettled = service.autoAcknowledge();
+                if (service.autoAcknowledge()) {
+                    settledMessages.add(new SettledMessage(spanTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID),
+                            ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE));
+                }
             }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to observe an ActiveMQ delivery", t);
@@ -102,10 +113,7 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
         }
         try {
             span.addTags(spanTags);
-            if (autoSettled) {
-                ActiveMQTracingUtil.addSettledEvent(span, spanTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID),
-                        ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE);
-            }
+            settledMessages.forEach(message -> ActiveMQTracingUtil.addSettledEvent(span, message));
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to tag an ActiveMQ handler span", t);
         }

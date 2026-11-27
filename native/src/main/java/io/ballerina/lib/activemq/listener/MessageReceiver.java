@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import jakarta.jms.IllegalStateException;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
@@ -117,6 +118,7 @@ public class MessageReceiver implements MessageListener {
             try {
                 this.consumer.close();
                 this.session.close();
+                ActiveMQTracingUtil.forgetUnsettled(this.session);
             } catch (JMSException e) {
                 this.messageDispatcher.onError(e);
             }

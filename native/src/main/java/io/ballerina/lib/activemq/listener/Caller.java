@@ -29,8 +29,10 @@ import io.ballerina.runtime.transactions.TransactionResourceManager;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
+import jakarta.jms.Session;
 
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
 import static io.ballerina.lib.activemq.util.CommonUtils.createError;
@@ -45,6 +47,7 @@ public class Caller {
     static final String NATIVE_TRANSACTION_CONTEXT = "native.transaction.context";
     static final String NATIVE_CONNECTION = "native.connection";
     static final String NATIVE_DESTINATION_NAME = "native.destination.name";
+    static final String NATIVE_SESSION = "native.session";
 
     private Caller() {
     }
@@ -58,8 +61,11 @@ public class Caller {
      */
     public static Object commit(Environment environment, BObject caller) {
         traceCall(environment, caller);
-        return settleExplicitly(caller, "commit", "Error while committing the transaction: ",
-                SessionTransactionContext::commitSession);
+        Object result = settleExplicitly(caller, "commit", "Error while committing the transaction: ",
+                SessionTransactionContext::commitSession,
+                failed -> ActiveMQTracingUtil.traceCommit(environment, sessionOf(caller), failed));
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     /**
@@ -71,8 +77,11 @@ public class Caller {
      */
     public static Object rollback(Environment environment, BObject caller) {
         traceCall(environment, caller);
-        return settleExplicitly(caller, "roll back", "Error while rolling back the transaction: ",
-                SessionTransactionContext::rollbackSession);
+        Object result = settleExplicitly(caller, "roll back", "Error while rolling back the transaction: ",
+                SessionTransactionContext::rollbackSession,
+                failed -> ActiveMQTracingUtil.traceRollback(environment, sessionOf(caller)));
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     /**
@@ -85,6 +94,12 @@ public class Caller {
      */
     public static Object acknowledge(Environment environment, BObject caller, BMap<BString, Object> message) {
         traceCall(environment, caller);
+        Object result = doAcknowledge(environment, caller, message);
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
+    }
+
+    private static Object doAcknowledge(Environment environment, BObject caller, BMap<BString, Object> message) {
         // Must run on the calling strand.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
             SessionTransactionContext transactionContext =
@@ -105,8 +120,10 @@ public class Caller {
             Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
             if (Objects.nonNull(nativeMessage)) {
                 ((Message) nativeMessage).acknowledge();
+                ActiveMQTracingUtil.traceAcknowledge(environment, sessionOf(caller), false);
             }
         } catch (JMSException exception) {
+            ActiveMQTracingUtil.traceAcknowledge(environment, sessionOf(caller), true);
             return createError(ACTIVEMQ_ERROR,
                     String.format("Error occurred while sending acknowledgement for the message: %s",
                             exception.getMessage()), exception);
@@ -121,8 +138,14 @@ public class Caller {
         }
     }
 
+    private static Session sessionOf(BObject caller) {
+        return (Session) caller.getNativeData(NATIVE_SESSION);
+    }
+
+    // traceSettled is told whether the settlement failed, once the session has run it.
     private static Object settleExplicitly(BObject caller, String operation, String errorPrefix,
-                                           SessionTransactionContext.Settlement settlement) {
+                                           SessionTransactionContext.Settlement settlement,
+                                           Consumer<Boolean> traceSettled) {
         SessionTransactionContext transactionContext =
                 (SessionTransactionContext) caller.getNativeData(NATIVE_TRANSACTION_CONTEXT);
         if (transactionContext == null) {
@@ -132,8 +155,10 @@ public class Caller {
             try {
                 settlement.run(transactionContext);
             } catch (JMSException exception) {
+                traceSettled.accept(true);
                 return createError(ACTIVEMQ_ERROR, errorPrefix + exception.getMessage(), exception);
             }
+            traceSettled.accept(false);
             return null;
         });
     }

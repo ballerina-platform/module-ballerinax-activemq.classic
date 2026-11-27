@@ -20,6 +20,8 @@ package io.ballerina.lib.activemq.listener;
 
 import io.ballerina.lib.activemq.observability.ActiveMQDeliveryObserverContext;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.SettledMessage;
 import io.ballerina.lib.activemq.observability.ObservedService;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.MessageMapper;
@@ -42,15 +44,18 @@ import io.ballerina.runtime.observability.ObserveUtils;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
+import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 
 import java.io.PrintStream;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_CONNECTION;
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_DESTINATION_NAME;
+import static io.ballerina.lib.activemq.listener.Caller.NATIVE_SESSION;
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_TRANSACTION_CONTEXT;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.AUTO_ACKNOWLEDGE_MODE;
@@ -69,6 +74,7 @@ public class MessageDispatcher {
     private final Service nativeService;
     private final Connection connection;
     private final Session session;
+    private final MessageConsumer consumer;
     private final String destinationName;
     private final ObservedService observedService;
     private final SessionTransactionContext transactionContext;
@@ -81,14 +87,16 @@ public class MessageDispatcher {
      * @param nativeService     the wrapped Ballerina service
      * @param connection        the listener's JMS connection
      * @param session           the JMS session for creating caller objects
+     * @param consumer          the consumer that delivers to the service
      * @param transacted        whether the session is transacted
      */
     MessageDispatcher(Runtime ballerinaRuntime, Service nativeService, Connection connection, Session session,
-                      boolean transacted) {
+                      MessageConsumer consumer, boolean transacted) {
         this.ballerinaRuntime = ballerinaRuntime;
         this.nativeService = nativeService;
         this.connection = connection;
         this.session = session;
+        this.consumer = consumer;
         ServiceConfig serviceConfig = nativeService.getServiceConfig();
         this.destinationName = destinationNameOf(serviceConfig);
         this.observedService = observedServiceOf(serviceConfig, destinationName);
@@ -106,23 +114,32 @@ public class MessageDispatcher {
      * session is rolled back in both cases.
      */
     public void onMessage(Message message) {
+        if (!observedService.autoAcknowledge()) {
+            ActiveMQTracingUtil.trackDelivery(session, consumer, message);
+        }
         try {
             boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
             StrandMetadata metadata = new StrandMetadata(isConcurrentSafe,
-                    observedProperties(ON_MESSAGE_METHOD, message));
+                    observedProperties(ON_MESSAGE_METHOD, message, List.of()));
             Object[] params = getOnMessageParams(message);
             Object result = ballerinaRuntime.callMethod(
                     nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
             if (result instanceof BError bError) {
-                rollbackFailedDelivery();
-                onError(bError, observedProperties(ON_ERROR_METHOD, message));
+                List<SettledMessage> settled = rollbackFailedDelivery()
+                        ? settleRolledBack(null, ActiveMQObservabilityConstants.NONE) : List.of();
+                onError(bError, observedProperties(ON_ERROR_METHOD, message, settled));
             }
         } catch (BError bError) {
-            rollbackFailedDelivery();
+            if (rollbackFailedDelivery()) {
+                // No handler span is left to report the settlement on.
+                settleRolledBack(null, ActiveMQObservabilityConstants.NONE);
+            }
             bError.printStackTrace();
         } catch (JMSException | ActiveMQDatabindingException e) {
-            undoDelivery();
-            onError(e, observedProperties(ON_ERROR_METHOD, message));
+            List<SettledMessage> settled = undoDelivery() ? settleRolledBack(message,
+                    e instanceof ActiveMQDatabindingException ? ActiveMQObservabilityConstants.REASON_VALIDATION_FAILED
+                            : ActiveMQObservabilityConstants.NONE) : List.of();
+            onError(e, observedProperties(ON_ERROR_METHOD, message, settled));
             throw new ActiveMQMessageProcessingException(e);
         }
     }
@@ -131,14 +148,20 @@ public class MessageDispatcher {
      * The strand properties of a handler call: its observer context, which carries the message's trace context so
      * that the handler span is a child of the send span. Null when observability is off.
      */
-    private Map<String, Object> observedProperties(String handlerName, Message message) {
+    private Map<String, Object> observedProperties(String handlerName, Message message,
+                                                   List<SettledMessage> settled) {
         if (!ObserveUtils.isObservabilityEnabled()) {
             return null;
         }
         Map<String, Object> properties = new HashMap<>();
         properties.put(ObservabilityConstants.KEY_OBSERVER_CONTEXT,
-                new ActiveMQDeliveryObserverContext(connection, observedService, handlerName, message));
+                new ActiveMQDeliveryObserverContext(connection, observedService, handlerName, message, settled));
         return properties;
+    }
+
+    // The messages a rollback or recover of the session released or dead-lettered.
+    private List<SettledMessage> settleRolledBack(Message failedMessage, String failedReason) {
+        return ActiveMQTracingUtil.settleRolledBack(session, consumer, failedMessage, failedReason);
     }
 
     private static ObservedService observedServiceOf(ServiceConfig serviceConfig, String destinationName) {
@@ -156,27 +179,41 @@ public class MessageDispatcher {
      * Hands back a message the service never received, so it is redelivered and dead-lettered after
      * maximumRedeliveries. ActiveMQ only does this itself for auto-ack sessions; in transacted and client-ack
      * sessions the next commit/acknowledge would otherwise remove it.
+     *
+     * @return whether the session's unsettled messages were handed back now
      */
-    private void undoDelivery() {
-        rollbackFailedDelivery();
+    private boolean undoDelivery() {
+        if (transactionContext != null) {
+            return rollbackFailedDelivery();
+        }
         try {
             if (session.getAcknowledgeMode() == Session.CLIENT_ACKNOWLEDGE) {
                 session.recover();
             }
+            // In the auto modes, ActiveMQ rolls the delivery back itself once onMessage throws. A topic in
+            // DUPS_OK_ACKNOWLEDGE mode is the exception: ActiveMQ doesn't keep its message, so it isn't redelivered.
+            return true;
         } catch (JMSException e) {
             ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());
+            return false;
         }
     }
 
-    /** Rolls back a transacted session after onMessage fails, so the next commit doesn't acknowledge the message. */
-    private void rollbackFailedDelivery() {
+    /**
+     * Rolls back a transacted session after onMessage fails, so the next commit doesn't acknowledge the message.
+     *
+     * @return whether the session was rolled back now: not when it isn't transacted, or a transaction will roll it
+     *         back
+     */
+    private boolean rollbackFailedDelivery() {
         if (transactionContext == null) {
-            return;
+            return false;
         }
         try {
-            transactionContext.rollbackUnsettled();
+            return transactionContext.rollbackUnsettled();
         } catch (JMSException e) {
             ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());
+            return false;
         }
     }
 
@@ -231,6 +268,7 @@ public class MessageDispatcher {
         BObject caller = ValueCreator.createObjectValue(getModule(), BCALLER_NAME);
         caller.addNativeData(NATIVE_CONNECTION, connection);
         caller.addNativeData(NATIVE_DESTINATION_NAME, destinationName);
+        caller.addNativeData(NATIVE_SESSION, session);
         if (transactionContext != null) {
             caller.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
         }
@@ -252,7 +290,7 @@ public class MessageDispatcher {
      * @param t  the throwable/error that occurred
      */
     public void onError(Throwable t) {
-        onError(t, observedProperties(ON_ERROR_METHOD, null));
+        onError(t, observedProperties(ON_ERROR_METHOD, null, List.of()));
     }
 
     // The properties are built by the caller, on the delivery thread, because they read the message.
