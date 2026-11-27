@@ -93,9 +93,10 @@ public final class Actions {
 
     public static Object send(Environment environment, BObject bProducer, BMap<BString, Object> bMessage,
                               Object destinationObj) {
+        ProducerState producerState = (ProducerState) bProducer.getNativeData(NATIVE_STATE);
         // Tagged again once the destination is known, so that a send that fails before then still has every tag.
-        traceCall(environment, bProducer);
-        return execute(bProducer, "send message", state -> {
+        traceCall(environment, producerState);
+        Object result = execute(bProducer, "send message", state -> {
             // Must run on the calling strand.
             BError transactionError = joinTransactionIfAny(state);
             if (transactionError != null) {
@@ -110,11 +111,15 @@ public final class Actions {
             Destination dest = MessageMapper.toJmsDestination(state.session, destination);
             ActiveMQTracingUtil.traceClientCall(environment, state.connection, dest);
             Message jmsMsg = MessageMapper.toJmsMessage(state.session, bMessage);
-            ActiveMQTracingUtil.injectTraceContext(environment, jmsMsg);
+            ActiveMQTracingUtil.traceSend(environment, dest, jmsMsg);
             state.producer.send(dest, jmsMsg, MessageMapper.getDeliveryMode(bMessage),
                     MessageMapper.getPriority(bMessage), MessageMapper.getTTL(bMessage));
+            ActiveMQTracingUtil.traceSent(environment, jmsMsg);
             return null;
         });
+        ActiveMQTracingUtil.traceSendOutcome(environment, result,
+                producerState != null && producerState.transactionContext != null);
+        return result;
     }
 
     /** Joins the caller's transaction. A producer must be transacted inside one, and not transacted outside. */
@@ -135,8 +140,8 @@ public final class Actions {
     }
 
     public static Object close(Environment environment, BObject bProducer) {
-        traceCall(environment, bProducer);
         ProducerState state = (ProducerState) bProducer.getNativeData(NATIVE_STATE);
+        traceCall(environment, state);
         if (state == null) {
             return null;
         }
@@ -144,8 +149,8 @@ public final class Actions {
                 () -> state.closed = true, "producer");
     }
 
-    private static void traceCall(Environment environment, BObject bProducer) {
-        if (bProducer.getNativeData(NATIVE_STATE) instanceof ProducerState state) {
+    private static void traceCall(Environment environment, ProducerState state) {
+        if (state != null) {
             ActiveMQTracingUtil.traceClientCall(environment, state.connection, null);
         }
     }

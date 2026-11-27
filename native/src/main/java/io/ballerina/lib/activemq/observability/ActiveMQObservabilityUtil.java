@@ -22,6 +22,7 @@ import io.ballerina.runtime.api.Module;
 import io.ballerina.runtime.api.types.Type;
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.values.BError;
+import jakarta.jms.BytesMessage;
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
 import jakarta.jms.JMSException;
@@ -29,9 +30,12 @@ import jakarta.jms.Message;
 import jakarta.jms.Queue;
 import jakarta.jms.TemporaryQueue;
 import jakarta.jms.TemporaryTopic;
+import jakarta.jms.TextMessage;
 import jakarta.jms.Topic;
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.command.ActiveMQDestination;
+import org.apache.activemq.command.ActiveMQMapMessage;
+import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.util.JMSExceptionSupport;
 
 import java.io.IOException;
@@ -193,6 +197,112 @@ public final class ActiveMQObservabilityUtil {
         tags.put(ActiveMQObservabilityConstants.TAG_SERVER_ADDRESS, endpoint.address());
         tags.put(ActiveMQObservabilityConstants.TAG_SERVER_PORT, endpoint.port());
         return tags;
+    }
+
+    // The span tags of a message being sent. The provider assigns the ID and timestamp during the send.
+    static Map<String, String> outboundTags(Destination destination, Message message) throws JMSException {
+        Map<String, String> tags = messageTags(message, ActiveMQObservabilityConstants.DIRECTION_OUTBOUND);
+        tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_NAME, destinationName(destination));
+        tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, destinationKind(destination));
+        tags.put(ActiveMQObservabilityConstants.TAG_CONSUMER_GROUP, ActiveMQObservabilityConstants.NONE);
+        tags.put(ActiveMQObservabilityConstants.TAG_HANDLER_NAME, ActiveMQObservabilityConstants.NONE);
+        return tags;
+    }
+
+    // The span tags a message gets once the provider has sent it.
+    static Map<String, String> sentTags(Message message) throws JMSException {
+        Map<String, String> tags = new HashMap<>();
+        putIfPresent(tags, ActiveMQObservabilityConstants.TAG_EVENT_ID, message.getJMSMessageID());
+        putCreated(tags, message);
+        return tags;
+    }
+
+    // The span tags of a received message. Its destination is the exact one, which a wildcard subscription
+    // doesn't name; without one, the consumer's is used.
+    static Map<String, String> inboundTags(Message message, String consumerDestinationName) throws JMSException {
+        Map<String, String> tags = messageTags(message, ActiveMQObservabilityConstants.DIRECTION_INBOUND);
+        Destination destination = message.getJMSDestination();
+        tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_NAME, destination != null
+                ? destinationName(destination) : destinationTemplate(consumerDestinationName));
+        tags.putAll(sentTags(message));
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_REDELIVERY_COUNT, String.valueOf(redeliveryCount(message)));
+        return tags;
+    }
+
+    // JMS providers must set JMSXDeliveryCount, and it is 1 on the first delivery.
+    static int redeliveryCount(Message message) throws JMSException {
+        return message.propertyExists(ActiveMQObservabilityConstants.JMSX_DELIVERY_COUNT)
+                ? Math.max(message.getIntProperty(ActiveMQObservabilityConstants.JMSX_DELIVERY_COUNT) - 1, 0) : 0;
+    }
+
+    private static Map<String, String> messageTags(Message message, String direction) throws JMSException {
+        Map<String, String> tags = new HashMap<>();
+        tags.put(ActiveMQObservabilityConstants.TAG_DIRECTION, direction);
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_TYPE, ActiveMQObservabilityConstants.EVENT_TYPE_MESSAGE);
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_BACKFILL, ActiveMQObservabilityConstants.NONE);
+        putIfPresent(tags, ActiveMQObservabilityConstants.TAG_EVENT_CORRELATION_ID, message.getJMSCorrelationID());
+        putIfPresent(tags, ActiveMQObservabilityConstants.TAG_EVENT_KEY,
+                message.getStringProperty(ActiveMQObservabilityConstants.JMSX_GROUP_ID));
+        long size = bodySize(message);
+        if (size >= 0) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_SIZE, String.valueOf(size));
+        }
+        return tags;
+    }
+
+    // The payload body size in bytes: UTF-8 text, the bytes, or a map's marshalled content. -1 for other bodies.
+    static long bodySize(Message message) throws JMSException {
+        if (message instanceof TextMessage textMessage) {
+            return utf8Length(textMessage.getText());
+        }
+        if (message instanceof BytesMessage bytesMessage) {
+            // The body of a message being sent can't be read until it is reset to read-only, which a send allows.
+            bytesMessage.reset();
+            return bytesMessage.getBodyLength();
+        }
+        if (message instanceof ActiveMQMapMessage mapMessage) {
+            // A map being sent isn't marshalled yet; storeContent does what the send would, and keeps the map.
+            mapMessage.storeContent();
+            ByteSequence content = mapMessage.getContent();
+            return content == null ? 0 : content.getLength();
+        }
+        return -1;
+    }
+
+    // Counted without encoding, since the text can be large.
+    static long utf8Length(String text) {
+        if (text == null) {
+            return 0;
+        }
+        long length = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                length += 1;
+            } else if (c < 0x800) {
+                length += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < text.length()
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
+                length += 4;
+                i++;
+            } else {
+                length += 3;
+            }
+        }
+        return length;
+    }
+
+    private static void putCreated(Map<String, String> tags, Message message) throws JMSException {
+        long timestamp = message.getJMSTimestamp();
+        if (timestamp > 0) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_CREATED, String.valueOf(timestamp));
+        }
+    }
+
+    private static void putIfPresent(Map<String, String> tags, String key, String value) {
+        if (value != null && !value.isEmpty()) {
+            tags.put(key, value);
+        }
     }
 
     /**

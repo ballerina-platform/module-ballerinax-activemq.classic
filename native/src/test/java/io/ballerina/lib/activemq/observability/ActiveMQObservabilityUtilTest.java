@@ -20,6 +20,9 @@ package io.ballerina.lib.activemq.observability;
 
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
 import jakarta.jms.JMSException;
+import org.apache.activemq.command.ActiveMQBytesMessage;
+import org.apache.activemq.command.ActiveMQMapMessage;
+import org.apache.activemq.command.ActiveMQObjectMessage;
 import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.ActiveMQTempQueue;
 import org.apache.activemq.command.ActiveMQTempTopic;
@@ -28,6 +31,7 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.testng.Assert.assertEquals;
@@ -151,6 +155,98 @@ public class ActiveMQObservabilityUtilTest {
         ActiveMQObservabilityUtil.writeTraceContext(message, Map.of());
         assertEquals(message.getStringProperty("tracestate"), "user=1");
         assertNull(message.getStringProperty("traceparent"));
+    }
+
+    @Test
+    public void outboundTagsDescribeTheMessageBeingSent() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setText("héllo");
+        message.setJMSCorrelationID("order-1");
+        message.setStringProperty("JMSXGroupID", "customer-7");
+        Map<String, String> tags = ActiveMQObservabilityUtil.outboundTags(
+                new ActiveMQQueue("orders?consumer.exclusive=true"), message);
+        assertEquals(tags.get("destination.name"), "orders");
+        assertEquals(tags.get("destination.kind"), "queue");
+        assertEquals(tags.get("consumer.group"), "none");
+        assertEquals(tags.get("handler.name"), "none");
+        assertEquals(tags.get("direction"), "outbound");
+        assertEquals(tags.get("event.type"), "message");
+        assertEquals(tags.get("event.backfill"), "none");
+        assertEquals(tags.get("event.correlation_id"), "order-1");
+        assertEquals(tags.get("event.key"), "customer-7");
+        assertEquals(tags.get("event.size"), "6");
+        assertFalse(tags.containsKey("event.id"));
+    }
+
+    @Test
+    public void sentTagsHoldWhatTheProviderAssigned() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setJMSMessageID("ID:host-1:1:1:1:1");
+        message.setJMSTimestamp(1700000000000L);
+        assertEquals(ActiveMQObservabilityUtil.sentTags(message),
+                Map.of("event.id", "ID:host-1:1:1:1:1", "event.created", "1700000000000"));
+    }
+
+    @Test
+    public void inboundTagsDescribeTheReceivedMessage() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setText("hello");
+        message.setJMSMessageID("ID:host-1:1:1:1:1");
+        message.setJMSTimestamp(1700000000000L);
+        message.setJMSDestination(new ActiveMQTopic("orders.eu"));
+        message.setRedeliveryCounter(2);
+        Map<String, String> tags = ActiveMQObservabilityUtil.inboundTags(message, "orders.>");
+        assertEquals(tags.get("destination.name"), "orders.eu");
+        assertEquals(tags.get("direction"), "inbound");
+        assertEquals(tags.get("event.id"), "ID:host-1:1:1:1:1");
+        assertEquals(tags.get("event.created"), "1700000000000");
+        assertEquals(tags.get("event.redelivery_count"), "2");
+        assertEquals(tags.get("event.size"), "5");
+        assertFalse(tags.containsKey("event.correlation_id"));
+        assertFalse(tags.containsKey("event.key"));
+    }
+
+    @Test
+    public void inboundTagsUseTheConsumersDestinationWithoutOne() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        assertEquals(ActiveMQObservabilityUtil.inboundTags(message, "orders").get("destination.name"), "orders");
+        assertEquals(ActiveMQObservabilityUtil.inboundTags(message, "orders").get("event.redelivery_count"), "0");
+    }
+
+    @Test
+    public void bodySizeOfABytesMessageBeingSent() throws JMSException {
+        ActiveMQBytesMessage message = new ActiveMQBytesMessage();
+        message.writeBytes(new byte[] {1, 2, 3, 4, 5});
+        assertEquals(ActiveMQObservabilityUtil.bodySize(message), 5);
+        // The body is still sent whole.
+        byte[] body = new byte[5];
+        assertEquals(message.readBytes(body), 5);
+        assertEquals(body, new byte[] {1, 2, 3, 4, 5});
+    }
+
+    @Test
+    public void bodySizeOfAMapIsItsMarshalledContent() throws JMSException {
+        ActiveMQMapMessage message = new ActiveMQMapMessage();
+        message.setString("orderId", "42");
+        long size = ActiveMQObservabilityUtil.bodySize(message);
+        assertEquals(size, message.getContent().getLength());
+        assertTrue(size > 0);
+        // The map is still sent whole.
+        assertEquals(message.getString("orderId"), "42");
+        assertEquals(ActiveMQObservabilityUtil.bodySize(new ActiveMQMapMessage()), 0);
+    }
+
+    @Test
+    public void bodySizeIsUnknownForOtherBodies() throws JMSException {
+        assertEquals(ActiveMQObservabilityUtil.bodySize(new ActiveMQObjectMessage()), -1);
+    }
+
+    @Test
+    public void utf8LengthCountsEncodedBytes() {
+        String text = "héllo€😀";
+        assertEquals(ActiveMQObservabilityUtil.utf8Length(text), text.getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(ActiveMQObservabilityUtil.utf8Length(""), 0);
+        assertEquals(ActiveMQObservabilityUtil.utf8Length(null), 0);
     }
 
     @Test
