@@ -18,10 +18,12 @@
 
 package io.ballerina.lib.activemq.producer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionResourceUtils;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
+import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
@@ -89,7 +91,10 @@ public final class Actions {
         return null;
     }
 
-    public static Object send(BObject bProducer, BMap<BString, Object> bMessage, Object destinationObj) {
+    public static Object send(Environment environment, BObject bProducer, BMap<BString, Object> bMessage,
+                              Object destinationObj) {
+        // Tagged again once the destination is known, so that a send that fails before then still has every tag.
+        traceCall(environment, bProducer);
         return execute(bProducer, "send message", state -> {
             // Must run on the calling strand.
             BError transactionError = joinTransactionIfAny(state);
@@ -103,6 +108,7 @@ public final class Actions {
                         "No destination specified for this send call, and no default destination configured");
             }
             Destination dest = MessageMapper.toJmsDestination(state.session, destination);
+            ActiveMQTracingUtil.traceClientCall(environment, state.connection, dest);
             Message jmsMsg = MessageMapper.toJmsMessage(state.session, bMessage);
             state.producer.send(dest, jmsMsg, MessageMapper.getDeliveryMode(bMessage),
                     MessageMapper.getPriority(bMessage), MessageMapper.getTTL(bMessage));
@@ -127,13 +133,20 @@ public final class Actions {
         return transactionContext.joinCurrentTransaction();
     }
 
-    public static Object close(BObject bProducer) {
+    public static Object close(Environment environment, BObject bProducer) {
+        traceCall(environment, bProducer);
         ProducerState state = (ProducerState) bProducer.getNativeData(NATIVE_STATE);
         if (state == null) {
             return null;
         }
         return SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "producer");
+    }
+
+    private static void traceCall(Environment environment, BObject bProducer) {
+        if (bProducer.getNativeData(NATIVE_STATE) instanceof ProducerState state) {
+            ActiveMQTracingUtil.traceClientCall(environment, state.connection, null);
+        }
     }
 
     @SuppressWarnings("unchecked")

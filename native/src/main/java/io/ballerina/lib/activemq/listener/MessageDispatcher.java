@@ -34,6 +34,7 @@ import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
+import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.Session;
@@ -41,6 +42,8 @@ import jakarta.jms.Session;
 import java.io.PrintStream;
 import java.util.Optional;
 
+import static io.ballerina.lib.activemq.listener.Caller.NATIVE_CONNECTION;
+import static io.ballerina.lib.activemq.listener.Caller.NATIVE_DESTINATION_NAME;
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_TRANSACTION_CONTEXT;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.BCALLER_NAME;
@@ -55,7 +58,9 @@ public class MessageDispatcher {
 
     private final Runtime ballerinaRuntime;
     private final Service nativeService;
+    private final Connection connection;
     private final Session session;
+    private final String destinationName;
     private final SessionTransactionContext transactionContext;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
@@ -64,13 +69,17 @@ public class MessageDispatcher {
      *
      * @param ballerinaRuntime  the Ballerina runtime for invoking service methods
      * @param nativeService     the wrapped Ballerina service
+     * @param connection        the listener's JMS connection
      * @param session           the JMS session for creating caller objects
      * @param transacted        whether the session is transacted
      */
-    MessageDispatcher(Runtime ballerinaRuntime, Service nativeService, Session session, boolean transacted) {
+    MessageDispatcher(Runtime ballerinaRuntime, Service nativeService, Connection connection, Session session,
+                      boolean transacted) {
         this.ballerinaRuntime = ballerinaRuntime;
         this.nativeService = nativeService;
+        this.connection = connection;
         this.session = session;
+        this.destinationName = destinationNameOf(nativeService.getServiceConfig());
         this.transactionContext = transacted
                 ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
     }
@@ -182,10 +191,19 @@ public class MessageDispatcher {
      */
     private BObject getCaller() {
         BObject caller = ValueCreator.createObjectValue(getModule(), BCALLER_NAME);
+        caller.addNativeData(NATIVE_CONNECTION, connection);
+        caller.addNativeData(NATIVE_DESTINATION_NAME, destinationName);
         if (transactionContext != null) {
             caller.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
         }
         return caller;
+    }
+
+    private static String destinationNameOf(ServiceConfig serviceConfig) {
+        if (serviceConfig instanceof QueueConfig queueConfig) {
+            return queueConfig.queueName();
+        }
+        return serviceConfig instanceof TopicConfig topicConfig ? topicConfig.topicName() : null;
     }
 
     /**

@@ -18,11 +18,13 @@
 
 package io.ballerina.lib.activemq.consumer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionResourceUtils;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
+import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
@@ -52,13 +54,16 @@ public final class Actions {
     private static final class ConsumerState {
         final Connection connection;
         final MessageConsumer consumer;
+        final Destination destination;
         final Object sessionLock = new Object();
         final SessionTransactionContext transactionContext;
         volatile boolean closed = false;
 
-        ConsumerState(Connection connection, Session session, MessageConsumer consumer, boolean transacted) {
+        ConsumerState(Connection connection, Session session, MessageConsumer consumer, Destination destination,
+                      boolean transacted) {
             this.connection = connection;
             this.consumer = consumer;
+            this.destination = destination;
             this.transactionContext = transacted
                     ? new SessionTransactionContext(session, sessionLock, "consumer", true) : null;
         }
@@ -80,7 +85,7 @@ public final class Actions {
             MessageConsumer consumer = config.messageSelector() != null
                     ? session.createConsumer(destination, config.messageSelector())
                     : session.createConsumer(destination);
-            ConsumerState state = new ConsumerState(connection, session, consumer, transacted);
+            ConsumerState state = new ConsumerState(connection, session, consumer, destination, transacted);
             bConsumer.addNativeData(NATIVE_STATE, state);
         } catch (Exception e) {
             SessionResourceUtils.cleanupOnInitFailure(connection, session);
@@ -89,7 +94,8 @@ public final class Actions {
         return null;
     }
 
-    public static Object receive(BObject bConsumer, long timeoutMs, BTypedesc bTypedesc) {
+    public static Object receive(Environment environment, BObject bConsumer, long timeoutMs, BTypedesc bTypedesc) {
+        traceCall(environment, bConsumer);
         if (timeoutMs < 0) {
             return createError(ACTIVEMQ_ERROR,
                     "Invalid timeout: " + timeoutMs + " ms. The timeout must not be negative");
@@ -97,7 +103,8 @@ public final class Actions {
         return receiveFrom(bConsumer, bTypedesc, state -> state.consumer.receive(timeoutMs));
     }
 
-    public static Object receiveNoWait(BObject bConsumer, BTypedesc bTypedesc) {
+    public static Object receiveNoWait(Environment environment, BObject bConsumer, BTypedesc bTypedesc) {
+        traceCall(environment, bConsumer);
         return receiveFrom(bConsumer, bTypedesc, state -> state.consumer.receiveNoWait());
     }
 
@@ -150,11 +157,13 @@ public final class Actions {
     /**
      * Acknowledges a message. Inside a transaction, the consumer joins it and the commit acknowledges.
      *
-     * @param bConsumer the Ballerina consumer object
-     * @param message   the Ballerina message record to acknowledge
+     * @param environment the environment of the call
+     * @param bConsumer   the Ballerina consumer object
+     * @param message     the Ballerina message record to acknowledge
      * @return null on success, BError on failure
      */
-    public static Object acknowledge(BObject bConsumer, BMap<BString, Object> message) {
+    public static Object acknowledge(Environment environment, BObject bConsumer, BMap<BString, Object> message) {
+        traceCall(environment, bConsumer);
         // Must run on the calling strand.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
             return joinTransaction(bConsumer, message);
@@ -181,15 +190,18 @@ public final class Actions {
         return null;
     }
 
-    public static Object commit(BObject bConsumer) {
+    public static Object commit(Environment environment, BObject bConsumer) {
+        traceCall(environment, bConsumer);
         return settleExplicitly(bConsumer, "commit", "commit", SessionTransactionContext::commitSession);
     }
 
-    public static Object rollback(BObject bConsumer) {
+    public static Object rollback(Environment environment, BObject bConsumer) {
+        traceCall(environment, bConsumer);
         return settleExplicitly(bConsumer, "rollback", "roll back", SessionTransactionContext::rollbackSession);
     }
 
-    public static Object close(BObject bConsumer) {
+    public static Object close(Environment environment, BObject bConsumer) {
+        traceCall(environment, bConsumer);
         ConsumerState state = (ConsumerState) bConsumer.getNativeData(NATIVE_STATE);
         if (state == null) {
             return null;
@@ -246,6 +258,12 @@ public final class Actions {
                     settlement.run(consumerState.transactionContext);
                     return null;
                 }));
+    }
+
+    private static void traceCall(Environment environment, BObject bConsumer) {
+        if (bConsumer.getNativeData(NATIVE_STATE) instanceof ConsumerState state) {
+            ActiveMQTracingUtil.traceClientCall(environment, state.connection, state.destination);
+        }
     }
 
     private static BError checkOpen(ConsumerState state) {
