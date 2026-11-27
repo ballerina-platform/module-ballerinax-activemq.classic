@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.util;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTransactionTrace.Outcome;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.transactions.BallerinaTransactionContext;
 import io.ballerina.runtime.transactions.TransactionLocalContext;
@@ -108,15 +109,19 @@ final class TransactionBlock implements BallerinaTransactionContext {
                     + "transaction was using its session");
         }
         for (SessionTransactionContext sessionContext : sessions) {
+            Outcome outcome = Outcome.ROLLED_BACK;
             try {
                 if (failure == null) {
                     sessionContext.commitInBlock();
+                    outcome = Outcome.COMMITTED;
                 } else {
                     rollbackSession(sessionContext);
                 }
             } catch (JMSException | RuntimeException e) {
                 failure = createError(ACTIVEMQ_ERROR, "Failed to commit the transaction: " + e.getMessage(), e);
+                outcome = Outcome.COMMIT_FAILED;
             } finally {
+                sessionContext.finishTrace(true, outcome, failure);
                 sessionContext.leaveTransaction();
             }
         }
@@ -134,6 +139,7 @@ final class TransactionBlock implements BallerinaTransactionContext {
             try {
                 rollbackSession(sessionContext);
             } finally {
+                sessionContext.finishTrace(false, Outcome.ROLLED_BACK, null);
                 sessionContext.leaveTransaction();
             }
         }

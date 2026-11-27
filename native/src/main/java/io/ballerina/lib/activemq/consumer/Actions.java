@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.consumer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
 import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
@@ -73,7 +74,8 @@ public final class Actions {
             this.autoAcknowledge = sessionMode == Session.AUTO_ACKNOWLEDGE
                     || sessionMode == Session.DUPS_OK_ACKNOWLEDGE;
             this.transactionContext = sessionMode == Session.SESSION_TRANSACTED
-                    ? new SessionTransactionContext(session, sessionLock, "consumer", true) : null;
+                    ? new SessionTransactionContext(session, sessionLock, "consumer", true,
+                    ActiveMQObservabilityConstants.TYPE_CLIENT) : null;
         }
     }
 
@@ -136,7 +138,7 @@ public final class Actions {
         }
         // Must run on the calling strand. Join before receiving, so that a later failure rolls the message back.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
-            BError joinError = state.transactionContext.joinCurrentTransaction();
+            BError joinError = state.transactionContext.joinCurrentTransaction(environment);
             return joinError != null ? joinError : doReceive(environment, state, bTypedesc, blockingReceive);
         }
         return state.transactionContext.receiveOutside(
@@ -201,7 +203,7 @@ public final class Actions {
                                              BMap<BString, Object> message) {
         // Must run on the calling strand.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
-            return joinTransaction(bConsumer, message);
+            return joinTransaction(environment, bConsumer, message);
         }
         Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
         if (!(nativeMessage instanceof Message jmsMsg)) {
@@ -277,7 +279,8 @@ public final class Actions {
     }
 
     /** Joins the caller's transaction, or returns an error if the consumer can't. */
-    private static Object joinTransaction(BObject bConsumer, BMap<BString, Object> message) {
+    private static Object joinTransaction(Environment environment, BObject bConsumer,
+                                          BMap<BString, Object> message) {
         ConsumerState state = (ConsumerState) bConsumer.getNativeData(NATIVE_STATE);
         BError notOpen = checkOpen(state);
         if (notOpen != null) {
@@ -293,7 +296,7 @@ public final class Actions {
             return createError(ACTIVEMQ_ERROR, "Cannot acknowledge a message that was received by another consumer. "
                     + "Acknowledge it with the consumer that received it.");
         }
-        return state.transactionContext.joinCurrentTransaction();
+        return state.transactionContext.joinCurrentTransaction(environment);
     }
 
     // traceSettled is told whether the settlement failed, once the session has run it.

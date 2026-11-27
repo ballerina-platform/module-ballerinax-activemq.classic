@@ -101,7 +101,8 @@ public class MessageDispatcher {
         this.destinationName = destinationNameOf(serviceConfig);
         this.observedService = observedServiceOf(serviceConfig, destinationName);
         this.transactionContext = transacted
-                ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
+                ? new SessionTransactionContext(session, new Object(), "service's session", true,
+                ActiveMQObservabilityConstants.TYPE_LISTENER) : null;
     }
 
     /** Associates this dispatcher with its MessageReceiver, so a failing onError handler can stop delivery. */

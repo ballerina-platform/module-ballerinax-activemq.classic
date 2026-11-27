@@ -1,0 +1,186 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com)
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package io.ballerina.lib.activemq.observability;
+
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.SettledMessage;
+import io.ballerina.lib.activemq.util.ModuleUtils;
+import io.ballerina.runtime.api.Environment;
+import io.ballerina.runtime.api.Module;
+import io.ballerina.runtime.api.values.BError;
+import io.ballerina.runtime.observability.ObservabilityConstants;
+import io.ballerina.runtime.observability.ObserveUtils;
+import io.ballerina.runtime.observability.ObserverContext;
+import io.ballerina.runtime.observability.tracer.BSpan;
+import io.opentelemetry.api.trace.StatusCode;
+import jakarta.jms.Session;
+import org.apache.activemq.ActiveMQSession;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+/**
+ * Traces a session's part in a Ballerina transaction block. The runtime has no span for the block's commit or
+ * rollback, which the transaction manager runs, so the connector starts one: a child of the span the block runs in,
+ * linked to the block's sends, or to the messages it settles. A session is in one transaction at a time.
+ *
+ * @since 0.1.0
+ */
+public final class ActiveMQTransactionTrace {
+
+    private static final Logger LOGGER = Logger.getLogger(ActiveMQTransactionTrace.class.getName());
+
+    /** How a block ended for a session. */
+    public enum Outcome {
+        /** The session committed. */
+        COMMITTED,
+        /** The session's commit failed, which hands its messages back. */
+        COMMIT_FAILED,
+        /** The session was rolled back. */
+        ROLLED_BACK
+    }
+
+    private final String type;
+    private final boolean receives;
+    private final List<ActiveMQSpanLink> sendLinks = new ArrayList<>();
+    private boolean started = false;
+    private BSpan parentSpan = null;
+    private String serviceName = null;
+
+    /**
+     * @param type     {@code client} or {@code listener}
+     * @param receives whether the session receives messages; otherwise it sends them
+     */
+    public ActiveMQTransactionTrace(String type, boolean receives) {
+        this.type = type;
+        this.receives = receives;
+    }
+
+    /**
+     * Records an operation of the block: the first one gives the span the block runs in.
+     *
+     * @param environment the environment of the operation
+     * @param links       links to the operation's span, such as a send's
+     */
+    public synchronized void record(Environment environment, List<ActiveMQSpanLink> links) {
+        if (!ObserveUtils.isTracingEnabled()) {
+            return;
+        }
+        try {
+            if (!started) {
+                started = true;
+                ObserverContext observerContext = ObserveUtils.getObserverContextOfCurrentFrame(environment);
+                ObserverContext parent = observerContext == null ? null : observerContext.getParent();
+                parentSpan = parent == null ? null : parent.getSpan();
+                serviceName = parent != null ? parent.getServiceName()
+                        : observerContext != null ? observerContext.getServiceName() : null;
+            }
+            for (ActiveMQSpanLink link : links) {
+                if (sendLinks.size() < ActiveMQObservabilityConstants.MAX_SPAN_LINKS) {
+                    sendLinks.add(link);
+                }
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to trace an operation of an ActiveMQ transaction", t);
+        }
+    }
+
+    /**
+     * Ends the session's part in the block: settles the messages it received and, when an operation was traced,
+     * traces the commit or rollback.
+     *
+     * @param session         the session
+     * @param commitRequested whether the block was committed; otherwise it was rolled back
+     * @param outcome         what happened to the session
+     * @param failure         the error the block's commit returns, or null
+     */
+    public synchronized void finish(Session session, boolean commitRequested, Outcome outcome, BError failure) {
+        try {
+            List<SettledMessage> settled = receives ? ActiveMQTracingUtil.settleBlock(session, outcome) : List.of();
+            if (started && ObserveUtils.isTracingEnabled()) {
+                traceEnd(session, commitRequested, outcome, failure, settled);
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to trace the end of an ActiveMQ transaction", t);
+        } finally {
+            sendLinks.clear();
+            started = false;
+            parentSpan = null;
+            serviceName = null;
+        }
+    }
+
+    private void traceEnd(Session session, boolean commitRequested, Outcome outcome, BError failure,
+                          List<SettledMessage> settled) {
+        String action = commitRequested ? ActiveMQObservabilityConstants.ACTION_COMMIT
+                : ActiveMQObservabilityConstants.ACTION_ROLLBACK;
+        String service = serviceName != null ? serviceName : ActiveMQObservabilityConstants.MODULE_ACTIVEMQ;
+        BSpan span = parentSpan != null ? BSpan.start(parentSpan, service, operationName(action), true)
+                : BSpan.start(service, operationName(action), true);
+        Map<String, String> tags = session instanceof ActiveMQSession activeMQSession
+                ? ActiveMQObservabilityUtil.standardTags(activeMQSession.getConnection(), type) : new HashMap<>();
+        // A block can use several destinations.
+        tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, ActiveMQObservabilityConstants.NONE);
+        boolean failed = commitRequested && outcome != Outcome.COMMITTED;
+        tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
+                ActiveMQObservabilityUtil.errorType(failed ? failure : null));
+        if (!receives) {
+            tags.putAll(publishTags(commitRequested, outcome));
+        }
+        span.addTags(tags);
+        if (receives) {
+            if (!settled.isEmpty()) {
+                ActiveMQTracingUtil.tagSettlement(span, settled);
+                ActiveMQTracingUtil.linkSettled(span, settled,
+                        parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders());
+            }
+        } else {
+            sendLinks.forEach(link -> link.addTo(span));
+        }
+        if (failed) {
+            span.addTag(ObservabilityConstants.TAG_KEY_ERROR, ObservabilityConstants.TAG_TRUE_VALUE);
+            span.setStatus(StatusCode.ERROR);
+        }
+        span.finishSpan();
+    }
+
+    // A transacted producer's messages are published when the block commits, and discarded when it rolls back.
+    static Map<String, String> publishTags(boolean commitRequested, Outcome outcome) {
+        Map<String, String> tags = new HashMap<>();
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, commitRequested
+                ? ActiveMQObservabilityConstants.STAGE_PUBLISHED : ActiveMQObservabilityConstants.NONE);
+        String publishOutcome = !commitRequested ? ActiveMQObservabilityConstants.NONE
+                : outcome == Outcome.COMMITTED ? ActiveMQObservabilityConstants.OUTCOME_SUCCESS
+                : ActiveMQObservabilityConstants.OUTCOME_FAILURE;
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, publishOutcome);
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, ActiveMQObservabilityConstants.NONE);
+        return tags;
+    }
+
+    // Named like the spans the runtime starts for the module's calls: <org>/<module>/<object>:<action>.
+    private static String operationName(String action) {
+        Module module = ModuleUtils.getModule();
+        String prefix = module == null ? ActiveMQObservabilityConstants.MODULE_ORG + "/"
+                + ActiveMQObservabilityConstants.MODULE_ACTIVEMQ : module.getOrg() + "/" + module.getName();
+        return prefix + "/" + ActiveMQObservabilityConstants.OBJECT_TRANSACTION + ":" + action;
+    }
+}

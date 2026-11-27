@@ -114,7 +114,7 @@ public class Caller {
                 return createError(ACTIVEMQ_ERROR, "Cannot acknowledge a message that another service or consumer "
                         + "received.");
             }
-            return transactionContext.joinCurrentTransaction();
+            return transactionContext.joinCurrentTransaction(environment);
         }
         try {
             Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
