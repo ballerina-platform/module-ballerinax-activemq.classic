@@ -155,7 +155,8 @@ public class MessageDispatcher {
         }
         Map<String, Object> properties = new HashMap<>();
         properties.put(ObservabilityConstants.KEY_OBSERVER_CONTEXT,
-                new ActiveMQDeliveryObserverContext(connection, observedService, handlerName, message, settled));
+                new ActiveMQDeliveryObserverContext(connection, session, observedService, handlerName, message,
+                        settled));
         return properties;
     }
 

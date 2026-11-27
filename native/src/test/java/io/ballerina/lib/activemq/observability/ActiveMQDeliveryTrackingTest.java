@@ -26,20 +26,25 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 public class ActiveMQDeliveryTrackingTest {
 
+    private static final String SEND = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    private static final String HANDLER = "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01";
+
     @Test
     public void settlementTakesEveryMessageInArrivalOrder() {
         Deliveries deliveries = new Deliveries(6);
-        deliveries.track(new UnsettledMessage("ID:1", 0));
-        deliveries.track(new UnsettledMessage("ID:2", 1));
-        deliveries.track(new UnsettledMessage("ID:3", 0));
-        assertEquals(deliveries.settleAll(), List.of(new UnsettledMessage("ID:1", 0),
-                new UnsettledMessage("ID:2", 1), new UnsettledMessage("ID:3", 0)));
+        deliveries.track(unsettled("ID:1", 0));
+        deliveries.track(unsettled("ID:2", 1));
+        deliveries.track(unsettled("ID:3", 0));
+        assertEquals(deliveries.settleAll(), List.of(unsettled("ID:1", 0),
+                unsettled("ID:2", 1), unsettled("ID:3", 0)));
         assertEquals(deliveries.size(), 0);
         assertTrue(deliveries.settleAll().isEmpty());
     }
@@ -49,7 +54,7 @@ public class ActiveMQDeliveryTrackingTest {
         Deliveries deliveries = new Deliveries(6);
         int limit = ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES;
         for (int i = 0; i < limit + 5; i++) {
-            deliveries.track(new UnsettledMessage("ID:" + i, 0));
+            deliveries.track(unsettled("ID:" + i, 0));
         }
         List<UnsettledMessage> settled = deliveries.settleAll();
         assertEquals(settled.size(), limit);
@@ -82,6 +87,54 @@ public class ActiveMQDeliveryTrackingTest {
         ActiveMQTextMessage message = new ActiveMQTextMessage();
         message.setJMSMessageID("ID:host-1:1:1:1:1");
         message.setRedeliveryCounter(3);
-        assertEquals(UnsettledMessage.of(message), new UnsettledMessage("ID:host-1:1:1:1:1", 3));
+        assertEquals(UnsettledMessage.of(message), unsettled("ID:host-1:1:1:1:1", 3));
+    }
+
+    @Test
+    public void unsettledMessageLinksToItsSendUntilRelinked() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setJMSMessageID("ID:1");
+        message.setStringProperty("traceparent", SEND);
+        assertEquals(UnsettledMessage.of(message).linkContext(), Map.of("traceparent", SEND));
+    }
+
+    @Test
+    public void relinkingKeepsTheArrivalOrder() {
+        Deliveries deliveries = new Deliveries(6);
+        deliveries.track(unsettled("ID:1", 0));
+        deliveries.track(unsettled("ID:2", 0));
+        deliveries.link("ID:1", Map.of("traceparent", HANDLER));
+        deliveries.link("ID:unknown", Map.of("traceparent", HANDLER));
+        assertEquals(deliveries.settleAll(), List.of(
+                new UnsettledMessage("ID:1", 0, "none", Map.of("traceparent", HANDLER)), unsettled("ID:2", 0)));
+    }
+
+    @Test
+    public void aMessageTrackedAgainIsTheNewest() {
+        Deliveries deliveries = new Deliveries(6);
+        deliveries.track(unsettled("ID:1", 0));
+        deliveries.track(unsettled("ID:2", 0));
+        deliveries.track(unsettled("ID:1", 1));
+        assertEquals(deliveries.settleAll(), List.of(unsettled("ID:2", 0), unsettled("ID:1", 1)));
+    }
+
+    @Test
+    public void linkPointsToTheSpanWithTheSameTraceAndSpanIds() {
+        ActiveMQSpanLink link = new ActiveMQSpanLink(Map.of("traceparent", SEND), Map.of());
+        assertTrue(link.pointsTo(Map.of("traceparent", SEND)));
+        assertFalse(link.pointsTo(Map.of("traceparent", HANDLER)));
+        assertFalse(link.pointsTo(Map.of()));
+        assertFalse(new ActiveMQSpanLink(Map.of(), Map.of()).pointsTo(Map.of("traceparent", SEND)));
+    }
+
+    @Test
+    public void linksAreSkippedOnRuntimesWithoutAddLink() {
+        // The tests run on the 2201.12 runtime the connector is built against, which has no BSpan.addLink.
+        assertFalse(ActiveMQSpanLink.isSupported());
+        new ActiveMQSpanLink(Map.of("traceparent", SEND), Map.of()).addTo(null);
+    }
+
+    private static UnsettledMessage unsettled(String messageId, int redeliveryCounter) {
+        return new UnsettledMessage(messageId, redeliveryCounter, "none", Map.of());
     }
 }

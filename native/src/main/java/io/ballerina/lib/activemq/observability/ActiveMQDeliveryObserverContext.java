@@ -24,7 +24,9 @@ import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.tracer.BSpan;
 import jakarta.jms.Connection;
 import jakarta.jms.Message;
+import jakarta.jms.Session;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -54,18 +56,23 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
     private final Map<String, String> spanTags = new HashMap<>();
     // Messages settled without a call of their own while this handler had them: one settled event each.
     private final List<SettledMessage> settledMessages = new ArrayList<>();
+    private final WeakReference<Session> session;
+    // The message the session must still settle, in client acknowledge and transacted modes.
+    private String trackedMessageId;
 
     /**
      * Creates the observer context of a handler call.
      *
      * @param connection  the listener's connection
+     * @param session     the service's session
      * @param service     the service the handler belongs to
      * @param handlerName {@code onMessage} or {@code onError}
      * @param message     the message being handled, or null when the call has none
      * @param settled     the messages a rollback or recover settled before the handler was called
      */
-    public ActiveMQDeliveryObserverContext(Connection connection, ObservedService service, String handlerName,
-                                           Message message, List<SettledMessage> settled) {
+    public ActiveMQDeliveryObserverContext(Connection connection, Session session, ObservedService service,
+                                           String handlerName, Message message, List<SettledMessage> settled) {
+        this.session = new WeakReference<>(session);
         try {
             standardTags(connection, ActiveMQObservabilityConstants.TYPE_LISTENER).forEach(this::addTag);
             addTag(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE,
@@ -93,11 +100,14 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
                         ActiveMQObservabilityConstants.OUTCOME_SUCCESS);
                 spanTags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON,
                         ActiveMQObservabilityConstants.NONE);
-                // The handler runs only once the payload is bound, and in the auto modes the session then
-                // acknowledges the message however the handler ends.
                 if (service.autoAcknowledge()) {
+                    // The handler runs only once the payload is bound, and the session then acknowledges the
+                    // message however the handler ends.
                     settledMessages.add(new SettledMessage(spanTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID),
                             ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE));
+                } else {
+                    // The session settles it later, on a call that links to this handler's span.
+                    trackedMessageId = spanTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID);
                 }
             }
         } catch (Throwable t) {
@@ -114,6 +124,10 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
         try {
             span.addTags(spanTags);
             settledMessages.forEach(message -> ActiveMQTracingUtil.addSettledEvent(span, message));
+            Session deliverySession = session.get();
+            if (trackedMessageId != null && deliverySession != null) {
+                ActiveMQTracingUtil.trackHandler(deliverySession, trackedMessageId, span);
+            }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to tag an ActiveMQ handler span", t);
         }
