@@ -18,12 +18,15 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
+import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
 import io.ballerina.runtime.transactions.TransactionResourceManager;
+import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 
@@ -40,6 +43,8 @@ import static io.ballerina.lib.activemq.util.CommonUtils.createError;
  */
 public class Caller {
     static final String NATIVE_TRANSACTION_CONTEXT = "native.transaction.context";
+    static final String NATIVE_CONNECTION = "native.connection";
+    static final String NATIVE_DESTINATION_NAME = "native.destination.name";
 
     private Caller() {
     }
@@ -47,10 +52,12 @@ public class Caller {
     /**
      * Commits the JMS session. Not allowed inside a Ballerina transaction, or while one is using it.
      *
-     * @param caller  the Ballerina caller object
+     * @param environment  the environment of the call
+     * @param caller       the Ballerina caller object
      * @return null on success, BError on failure
      */
-    public static Object commit(BObject caller) {
+    public static Object commit(Environment environment, BObject caller) {
+        traceCall(environment, caller);
         return settleExplicitly(caller, "commit", "Error while committing the transaction: ",
                 SessionTransactionContext::commitSession);
     }
@@ -58,10 +65,12 @@ public class Caller {
     /**
      * Rolls back the JMS session. Not allowed inside a Ballerina transaction, or while one is using it.
      *
-     * @param caller  the Ballerina caller object
+     * @param environment  the environment of the call
+     * @param caller       the Ballerina caller object
      * @return null on success, BError on failure
      */
-    public static Object rollback(BObject caller) {
+    public static Object rollback(Environment environment, BObject caller) {
+        traceCall(environment, caller);
         return settleExplicitly(caller, "roll back", "Error while rolling back the transaction: ",
                 SessionTransactionContext::rollbackSession);
     }
@@ -69,11 +78,13 @@ public class Caller {
     /**
      * Acknowledges a message. Inside a transaction, the session joins it and the commit acknowledges.
      *
-     * @param caller   the Ballerina caller object
-     * @param message  the Ballerina message record
+     * @param environment  the environment of the call
+     * @param caller       the Ballerina caller object
+     * @param message      the Ballerina message record
      * @return null on success, BError on failure
      */
-    public static Object acknowledge(BObject caller, BMap<BString, Object> message) {
+    public static Object acknowledge(Environment environment, BObject caller, BMap<BString, Object> message) {
+        traceCall(environment, caller);
         // Must run on the calling strand.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
             SessionTransactionContext transactionContext =
@@ -101,6 +112,13 @@ public class Caller {
                             exception.getMessage()), exception);
         }
         return null;
+    }
+
+    private static void traceCall(Environment environment, BObject caller) {
+        if (caller.getNativeData(NATIVE_CONNECTION) instanceof Connection connection) {
+            ActiveMQTracingUtil.traceCallerCall(environment, connection,
+                    (String) caller.getNativeData(NATIVE_DESTINATION_NAME));
+        }
     }
 
     private static Object settleExplicitly(BObject caller, String operation, String errorPrefix,
