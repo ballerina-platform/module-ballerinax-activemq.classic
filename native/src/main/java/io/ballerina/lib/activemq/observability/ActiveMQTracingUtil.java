@@ -19,17 +19,29 @@
 package io.ballerina.lib.activemq.observability;
 
 import io.ballerina.runtime.api.Environment;
+import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.ObserverContext;
 import io.ballerina.runtime.observability.tracer.BSpan;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.common.AttributesBuilder;
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
 import jakarta.jms.Message;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.consumerGroup;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.destinationKind;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.destinationName;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.destinationTemplate;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.errorType;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.inboundTags;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.outboundTags;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.sentTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.standardTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.writeTraceContext;
 
@@ -86,23 +98,152 @@ public final class ActiveMQTracingUtil {
     }
 
     /**
-     * Writes the trace context of the call's span into an outgoing message, replacing any the user set.
+     * Writes the trace context of the send's span into the message, replacing any the user set, and adds the
+     * message's tags to the span. Called just before the message is sent.
      *
      * @param environment the environment of the send
+     * @param destination the destination of the send
      * @param message     the message about to be sent
      */
-    public static void injectTraceContext(Environment environment, Message message) {
+    public static void traceSend(Environment environment, Destination destination, Message message) {
         try {
-            BSpan span = ObserveUtils.isTracingEnabled() ? spanOf(observedContext(environment)) : null;
+            BSpan span = tracedSpan(environment);
             if (span != null) {
                 writeTraceContext(message, span.extractContextAsHttpHeaders());
+                span.addTags(outboundTags(destination, message));
             }
         } catch (Throwable t) {
-            LOGGER.log(Level.FINE, "Failed to inject trace context into an ActiveMQ message", t);
+            LOGGER.log(Level.FINE, "Failed to trace an ActiveMQ send", t);
         }
     }
 
-    private static BSpan spanOf(ObserverContext observerContext) {
+    /**
+     * Adds the message ID and timestamp, which the provider assigns during the send, to the span of a send.
+     *
+     * @param environment the environment of the send
+     * @param message     the message that was sent
+     */
+    public static void traceSent(Environment environment, Message message) {
+        try {
+            BSpan span = tracedSpan(environment);
+            if (span != null) {
+                span.addTags(sentTags(message));
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to trace a sent ActiveMQ message", t);
+        }
+    }
+
+    /**
+     * Adds the stage, outcome and error type to the span of a send. A transacted send is only published when the
+     * transaction commits, so it has no stage of its own.
+     *
+     * @param environment the environment of the send
+     * @param result      the result of the send: null, or the error it returns
+     * @param transacted  whether the producer is transacted
+     */
+    public static void traceSendOutcome(Environment environment, Object result, boolean transacted) {
+        try {
+            BSpan span = tracedSpan(environment);
+            if (span == null) {
+                return;
+            }
+            BError error = result instanceof BError bError ? bError : null;
+            Map<String, String> tags = new HashMap<>();
+            if (transacted) {
+                tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.NONE);
+                tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, ActiveMQObservabilityConstants.NONE);
+            } else {
+                tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE,
+                        ActiveMQObservabilityConstants.STAGE_PUBLISHED);
+                tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, error == null
+                        ? ActiveMQObservabilityConstants.OUTCOME_SUCCESS
+                        : ActiveMQObservabilityConstants.OUTCOME_FAILURE);
+            }
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, ActiveMQObservabilityConstants.NONE);
+            tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE, errorType(error));
+            span.addTags(tags);
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to trace the outcome of an ActiveMQ send", t);
+        }
+    }
+
+    /**
+     * Adds the stage and the message's tags to the span of a pull receive. In the auto acknowledgement modes the
+     * message is settled as it is received, so the span also gets its {@code settled} event.
+     *
+     * @param environment     the environment of the receive
+     * @param destination     the consumer's destination
+     * @param message         the received message, or null when none arrived
+     * @param autoAcknowledge whether the session acknowledges messages as they are received
+     */
+    public static void traceReceive(Environment environment, Destination destination, Message message,
+                                    boolean autoAcknowledge) {
+        try {
+            BSpan span = tracedSpan(environment);
+            if (span == null) {
+                return;
+            }
+            Map<String, String> tags = new HashMap<>();
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.STAGE_RECEIVED);
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, ActiveMQObservabilityConstants.NONE);
+            tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, destinationKind(destination));
+            tags.put(ActiveMQObservabilityConstants.TAG_CONSUMER_GROUP,
+                    consumerGroup(destinationName(destination), null));
+            tags.put(ActiveMQObservabilityConstants.TAG_HANDLER_NAME, ActiveMQObservabilityConstants.NONE);
+            if (message == null) {
+                tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, ActiveMQObservabilityConstants.NONE);
+                span.addTags(tags);
+                return;
+            }
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, ActiveMQObservabilityConstants.OUTCOME_SUCCESS);
+            Map<String, String> messageTags = inboundTags(message, destinationName(destination));
+            tags.putAll(messageTags);
+            span.addTags(tags);
+            if (autoAcknowledge) {
+                addSettledEvent(span, messageTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID),
+                        ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE);
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to trace an ActiveMQ receive", t);
+        }
+    }
+
+    /**
+     * Adds the error type to the span of a call: the error's type, or {@code none} when it succeeded.
+     *
+     * @param environment the environment of the call
+     * @param result      the result the call returns
+     */
+    public static void traceResult(Environment environment, Object result) {
+        try {
+            BSpan span = tracedSpan(environment);
+            if (span != null) {
+                span.addTag(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
+                        errorType(result instanceof BError error ? error : null));
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to trace the result of an ActiveMQ call", t);
+        }
+    }
+
+    // The settlement of a message that has no span of its own, or one of several a call settles.
+    static void addSettledEvent(BSpan span, String eventId, String outcome, String outcomeReason) {
+        AttributesBuilder attributes = Attributes.builder()
+                .put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, outcome)
+                .put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, outcomeReason);
+        if (eventId != null) {
+            attributes.put(ActiveMQObservabilityConstants.TAG_EVENT_ID, eventId);
+        }
+        span.addEvent(ActiveMQObservabilityConstants.SPAN_EVENT_SETTLED, attributes.build());
+    }
+
+    // Null when tracing is off or the call is not observed.
+    private static BSpan tracedSpan(Environment environment) {
+        if (!ObserveUtils.isTracingEnabled()) {
+            return null;
+        }
+        ObserverContext observerContext = observedContext(environment);
         return observerContext == null ? null : observerContext.getSpan();
     }
 

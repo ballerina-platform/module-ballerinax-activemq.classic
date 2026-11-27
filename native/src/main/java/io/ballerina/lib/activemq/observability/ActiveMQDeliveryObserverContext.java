@@ -31,8 +31,10 @@ import java.util.logging.Logger;
 
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.consumerGroup;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.destinationTemplate;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.inboundTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.standardTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.traceContextOf;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_MESSAGE_METHOD;
 
 /**
  * Observer context of one listener delivery, which makes the handler span a child of the send span.
@@ -47,31 +49,45 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
 
     // Added to the handler span only: as observer context tags they would also tag the runtime's metrics.
     private final Map<String, String> spanTags = new HashMap<>();
+    // Set when the session settles the message itself, which it does once onMessage has it.
+    private boolean autoSettled = false;
 
     /**
      * Creates the observer context of a handler call.
      *
-     * @param connection      the listener's connection
-     * @param destinationName the queue or topic name of the service
-     * @param destinationKind {@code queue} or {@code topic}
-     * @param subscriberName  the durable subscription's name, or null
-     * @param handlerName     {@code onMessage} or {@code onError}
-     * @param message         the message being handled, or null when the call has none
+     * @param connection  the listener's connection
+     * @param service     the service the handler belongs to
+     * @param handlerName {@code onMessage} or {@code onError}
+     * @param message     the message being handled, or null when the call has none
      */
-    public ActiveMQDeliveryObserverContext(Connection connection, String destinationName, String destinationKind,
-                                           String subscriberName, String handlerName, Message message) {
+    public ActiveMQDeliveryObserverContext(Connection connection, ObservedService service, String handlerName,
+                                           Message message) {
         try {
             standardTags(connection, ActiveMQObservabilityConstants.TYPE_LISTENER).forEach(this::addTag);
-            addTag(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, destinationTemplate(destinationName));
+            addTag(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE,
+                    destinationTemplate(service.destinationName()));
             spanTags.put(ActiveMQObservabilityConstants.TAG_HANDLER_NAME, handlerName);
-            spanTags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, destinationKind);
+            spanTags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, service.destinationKind());
             spanTags.put(ActiveMQObservabilityConstants.TAG_CONSUMER_GROUP,
-                    consumerGroup(destinationName, subscriberName));
-            if (message != null && ObserveUtils.isTracingEnabled()) {
-                Map<String, String> traceContext = traceContextOf(message);
-                if (!traceContext.isEmpty()) {
-                    addProperty(ObservabilityConstants.PROPERTY_TRACE_PROPERTIES, traceContext);
-                }
+                    consumerGroup(service.destinationName(), service.subscriberName()));
+            if (message == null || !ObserveUtils.isTracingEnabled()) {
+                return;
+            }
+            Map<String, String> traceContext = traceContextOf(message);
+            if (!traceContext.isEmpty()) {
+                addProperty(ObservabilityConstants.PROPERTY_TRACE_PROPERTIES, traceContext);
+            }
+            spanTags.putAll(inboundTags(message, service.destinationName()));
+            if (ON_MESSAGE_METHOD.equals(handlerName)) {
+                spanTags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE,
+                        ActiveMQObservabilityConstants.STAGE_RECEIVED);
+                spanTags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME,
+                        ActiveMQObservabilityConstants.OUTCOME_SUCCESS);
+                spanTags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON,
+                        ActiveMQObservabilityConstants.NONE);
+                // The handler runs only once the payload is bound, and in the auto modes the session then
+                // acknowledges the message however the handler ends.
+                autoSettled = service.autoAcknowledge();
             }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to observe an ActiveMQ delivery", t);
@@ -86,6 +102,10 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
         }
         try {
             span.addTags(spanTags);
+            if (autoSettled) {
+                ActiveMQTracingUtil.addSettledEvent(span, spanTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID),
+                        ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE);
+            }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to tag an ActiveMQ handler span", t);
         }

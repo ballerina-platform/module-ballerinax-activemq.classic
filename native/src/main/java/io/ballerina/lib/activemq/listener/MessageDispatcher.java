@@ -20,6 +20,7 @@ package io.ballerina.lib.activemq.listener;
 
 import io.ballerina.lib.activemq.observability.ActiveMQDeliveryObserverContext;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
+import io.ballerina.lib.activemq.observability.ObservedService;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
@@ -52,7 +53,9 @@ import static io.ballerina.lib.activemq.listener.Caller.NATIVE_CONNECTION;
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_DESTINATION_NAME;
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_TRANSACTION_CONTEXT;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.AUTO_ACKNOWLEDGE_MODE;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.BCALLER_NAME;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.DUPS_OK_ACKNOWLEDGE_MODE;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_ERROR_METHOD;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_MESSAGE_METHOD;
 import static io.ballerina.lib.activemq.util.CommonUtils.createError;
@@ -67,8 +70,7 @@ public class MessageDispatcher {
     private final Connection connection;
     private final Session session;
     private final String destinationName;
-    private final String destinationKind;
-    private final String subscriberName;
+    private final ObservedService observedService;
     private final SessionTransactionContext transactionContext;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
@@ -89,11 +91,7 @@ public class MessageDispatcher {
         this.session = session;
         ServiceConfig serviceConfig = nativeService.getServiceConfig();
         this.destinationName = destinationNameOf(serviceConfig);
-        TopicConfig topicConfig = serviceConfig instanceof TopicConfig config ? config : null;
-        this.destinationKind = topicConfig != null ? ActiveMQObservabilityConstants.DESTINATION_KIND_TOPIC
-                : ActiveMQObservabilityConstants.DESTINATION_KIND_QUEUE;
-        this.subscriberName = topicConfig != null && Listener.DURABLE.equals(topicConfig.consumerType())
-                ? topicConfig.subscriberName() : null;
+        this.observedService = observedServiceOf(serviceConfig, destinationName);
         this.transactionContext = transacted
                 ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
     }
@@ -138,9 +136,20 @@ public class MessageDispatcher {
             return null;
         }
         Map<String, Object> properties = new HashMap<>();
-        properties.put(ObservabilityConstants.KEY_OBSERVER_CONTEXT, new ActiveMQDeliveryObserverContext(
-                connection, destinationName, destinationKind, subscriberName, handlerName, message));
+        properties.put(ObservabilityConstants.KEY_OBSERVER_CONTEXT,
+                new ActiveMQDeliveryObserverContext(connection, observedService, handlerName, message));
         return properties;
+    }
+
+    private static ObservedService observedServiceOf(ServiceConfig serviceConfig, String destinationName) {
+        TopicConfig topicConfig = serviceConfig instanceof TopicConfig config ? config : null;
+        String destinationKind = topicConfig != null ? ActiveMQObservabilityConstants.DESTINATION_KIND_TOPIC
+                : ActiveMQObservabilityConstants.DESTINATION_KIND_QUEUE;
+        String subscriberName = topicConfig != null && Listener.DURABLE.equals(topicConfig.consumerType())
+                ? topicConfig.subscriberName() : null;
+        String ackMode = serviceConfig.ackMode();
+        boolean autoAcknowledge = AUTO_ACKNOWLEDGE_MODE.equals(ackMode) || DUPS_OK_ACKNOWLEDGE_MODE.equals(ackMode);
+        return new ObservedService(destinationName, destinationKind, subscriberName, autoAcknowledge);
     }
 
     /**

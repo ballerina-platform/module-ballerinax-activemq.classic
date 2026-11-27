@@ -57,14 +57,18 @@ public final class Actions {
         final Destination destination;
         final Object sessionLock = new Object();
         final SessionTransactionContext transactionContext;
+        // Auto and dups-ok sessions acknowledge a message as it is received.
+        final boolean autoAcknowledge;
         volatile boolean closed = false;
 
         ConsumerState(Connection connection, Session session, MessageConsumer consumer, Destination destination,
-                      boolean transacted) {
+                      int sessionMode) {
             this.connection = connection;
             this.consumer = consumer;
             this.destination = destination;
-            this.transactionContext = transacted
+            this.autoAcknowledge = sessionMode == Session.AUTO_ACKNOWLEDGE
+                    || sessionMode == Session.DUPS_OK_ACKNOWLEDGE;
+            this.transactionContext = sessionMode == Session.SESSION_TRANSACTED
                     ? new SessionTransactionContext(session, sessionLock, "consumer", true) : null;
         }
     }
@@ -79,13 +83,12 @@ public final class Actions {
             connection = factory.createConnection();
             connection.start();
             int sessionMode = getAcknowledgementMode(config.ackMode());
-            boolean transacted = sessionMode == Session.SESSION_TRANSACTED;
             session = connection.createSession(sessionMode);
             Destination destination = MessageMapper.toJmsDestination(session, config.destination());
             MessageConsumer consumer = config.messageSelector() != null
                     ? session.createConsumer(destination, config.messageSelector())
                     : session.createConsumer(destination);
-            ConsumerState state = new ConsumerState(connection, session, consumer, destination, transacted);
+            ConsumerState state = new ConsumerState(connection, session, consumer, destination, sessionMode);
             bConsumer.addNativeData(NATIVE_STATE, state);
         } catch (Exception e) {
             SessionResourceUtils.cleanupOnInitFailure(connection, session);
@@ -100,12 +103,16 @@ public final class Actions {
             return createError(ACTIVEMQ_ERROR,
                     "Invalid timeout: " + timeoutMs + " ms. The timeout must not be negative");
         }
-        return receiveFrom(bConsumer, bTypedesc, state -> state.consumer.receive(timeoutMs));
+        Object result = receiveFrom(environment, bConsumer, bTypedesc, state -> state.consumer.receive(timeoutMs));
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     public static Object receiveNoWait(Environment environment, BObject bConsumer, BTypedesc bTypedesc) {
         traceCall(environment, bConsumer);
-        return receiveFrom(bConsumer, bTypedesc, state -> state.consumer.receiveNoWait());
+        Object result = receiveFrom(environment, bConsumer, bTypedesc, state -> state.consumer.receiveNoWait());
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     @FunctionalInterface
@@ -113,29 +120,34 @@ public final class Actions {
         Message run(ConsumerState state) throws JMSException;
     }
 
-    private static Object receiveFrom(BObject bConsumer, BTypedesc bTypedesc, BlockingReceive blockingReceive) {
+    private static Object receiveFrom(Environment environment, BObject bConsumer, BTypedesc bTypedesc,
+                                      BlockingReceive blockingReceive) {
         ConsumerState state = (ConsumerState) bConsumer.getNativeData(NATIVE_STATE);
         BError notOpen = checkOpen(state);
         if (notOpen != null) {
             return notOpen;
         }
         if (state.transactionContext == null) {
-            return doReceive(state, bTypedesc, blockingReceive);
+            return doReceive(environment, state, bTypedesc, blockingReceive);
         }
         // Must run on the calling strand. Join before receiving, so that a later failure rolls the message back.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
             BError joinError = state.transactionContext.joinCurrentTransaction();
-            return joinError != null ? joinError : doReceive(state, bTypedesc, blockingReceive);
+            return joinError != null ? joinError : doReceive(environment, state, bTypedesc, blockingReceive);
         }
-        return state.transactionContext.receiveOutside(() -> doReceive(state, bTypedesc, blockingReceive));
+        return state.transactionContext.receiveOutside(
+                () -> doReceive(environment, state, bTypedesc, blockingReceive));
     }
 
-    private static Object doReceive(ConsumerState state, BTypedesc bTypedesc, BlockingReceive blockingReceive) {
+    private static Object doReceive(Environment environment, ConsumerState state, BTypedesc bTypedesc,
+                                    BlockingReceive blockingReceive) {
+        Message jmsMsg = null;
         try {
-            Message jmsMsg;
             synchronized (state.sessionLock) {
                 jmsMsg = blockingReceive.run(state);
             }
+            // Before binding: a message that can't be bound has still been taken from the broker.
+            ActiveMQTracingUtil.traceReceive(environment, state.destination, jmsMsg, state.autoAcknowledge);
             if (jmsMsg == null) {
                 return null;
             }
@@ -143,10 +155,16 @@ public final class Actions {
             bMsg.addNativeData(NATIVE_STATE, state);
             return bMsg;
         } catch (JMSException e) {
+            boolean closed;
             synchronized (state) {
-                if (state.closed) {
-                    return null;
+                closed = state.closed;
+            }
+            if (closed) {
+                if (jmsMsg == null) {
+                    // A receive that close interrupts returns (), like one that finds no message.
+                    ActiveMQTracingUtil.traceReceive(environment, state.destination, null, state.autoAcknowledge);
                 }
+                return null;
             }
             return createError(ACTIVEMQ_ERROR, "Failed to receive message: " + e.getMessage(), e);
         } catch (ActiveMQDatabindingException e) {
