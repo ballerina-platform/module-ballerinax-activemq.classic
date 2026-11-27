@@ -155,7 +155,8 @@ public final class Actions {
                 }
             }
             // Before binding: a message that can't be bound has still been taken from the broker.
-            ActiveMQTracingUtil.traceReceive(environment, state.destination, jmsMsg, state.autoAcknowledge);
+            ActiveMQTracingUtil.traceReceive(environment, state.session, state.destination, jmsMsg,
+                    state.autoAcknowledge);
             if (jmsMsg == null) {
                 return null;
             }
@@ -170,7 +171,8 @@ public final class Actions {
             if (closed) {
                 if (jmsMsg == null) {
                     // A receive that close interrupts returns (), like one that finds no message.
-                    ActiveMQTracingUtil.traceReceive(environment, state.destination, null, state.autoAcknowledge);
+                    ActiveMQTracingUtil.traceReceive(environment, state.session, state.destination, null,
+                            state.autoAcknowledge);
                 }
                 return null;
             }

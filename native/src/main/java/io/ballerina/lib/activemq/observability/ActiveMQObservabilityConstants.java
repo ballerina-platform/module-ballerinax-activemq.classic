@@ -107,6 +107,7 @@ public final class ActiveMQObservabilityConstants {
     static final String TRACEPARENT = "traceparent";
     static final String TRACESTATE = "tracestate";
 
+    static final int MAX_SPAN_LINKS = 128;
     static final int MAX_TRACKED_DELIVERIES = 10000;
 
     private ActiveMQObservabilityConstants() {

@@ -31,16 +31,23 @@ import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
+import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQMessageConsumer;
+import org.apache.activemq.ActiveMQSession;
 import org.apache.activemq.RedeliveryPolicy;
+import org.apache.activemq.transport.TransportListener;
 
-import java.util.ArrayDeque;
+import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -55,6 +62,7 @@ import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.redeliveryCount;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.sentTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.standardTags;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.traceContextOf;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.writeTraceContext;
 
 /**
@@ -71,22 +79,48 @@ public final class ActiveMQTracingUtil {
     // Unsettled messages per session, for the settlement spans. Only client acknowledge and transacted sessions track
     // them: the auto modes settle each message as it is received.
     private static final Map<Session, Deliveries> DELIVERIES = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<ActiveMQConnection> LISTENED_CONNECTIONS = Collections.newSetFromMap(
+            Collections.synchronizedMap(new WeakHashMap<>()));
 
     /**
      * How a message was settled, for the span that settled it.
      *
-     * @param eventId the message ID
-     * @param outcome {@code accepted}, {@code released} or {@code dead_lettered}
-     * @param reason  the outcome reason, or {@code none}
+     * @param eventId     the message ID
+     * @param outcome     {@code accepted}, {@code released} or {@code dead_lettered}
+     * @param reason      the outcome reason, or {@code none}
+     * @param link        the link to the span that received the message, or null
      */
-    public record SettledMessage(String eventId, String outcome, String reason) {
+    public record SettledMessage(String eventId, String outcome, String reason, ActiveMQSpanLink link) {
+
+        public SettledMessage(String eventId, String outcome, String reason) {
+            this(eventId, outcome, reason, null);
+        }
     }
 
-    // A message its session hasn't settled yet.
-    record UnsettledMessage(String messageId, int redeliveryCounter) {
+    // A message its session hasn't settled yet, with the trace context its settlement links to.
+    record UnsettledMessage(String messageId, int redeliveryCounter, String destinationName,
+                            Map<String, String> linkContext) {
 
+        UnsettledMessage {
+            linkContext = Map.copyOf(linkContext);
+        }
+
+        // Linked to the span that sent it until the span that receives it is known.
         static UnsettledMessage of(Message message) throws JMSException {
-            return new UnsettledMessage(message.getJMSMessageID(), redeliveryCount(message));
+            Destination destination = message.getJMSDestination();
+            return new UnsettledMessage(message.getJMSMessageID(), redeliveryCount(message),
+                    destination == null ? ActiveMQObservabilityConstants.NONE
+                            : ActiveMQObservabilityUtil.destinationName(destination),
+                    traceContextOf(message));
+        }
+
+        UnsettledMessage linkedTo(Map<String, String> context) {
+            return new UnsettledMessage(messageId, redeliveryCounter, destinationName, context);
+        }
+
+        SettledMessage settled(String outcome, String reason) {
+            return new SettledMessage(messageId, outcome, reason, linkContext.isEmpty() ? null
+                    : new ActiveMQSpanLink(linkContext, linkAttributes(messageId, destinationName)));
         }
     }
 
@@ -207,12 +241,13 @@ public final class ActiveMQTracingUtil {
      * message is settled as it is received, so the span also gets its {@code settled} event.
      *
      * @param environment     the environment of the receive
+     * @param session         the consumer's session
      * @param destination     the consumer's destination
      * @param message         the received message, or null when none arrived
      * @param autoAcknowledge whether the session acknowledges messages as they are received
      */
-    public static void traceReceive(Environment environment, Destination destination, Message message,
-                                    boolean autoAcknowledge) {
+    public static void traceReceive(Environment environment, Session session, Destination destination,
+                                    Message message, boolean autoAcknowledge) {
         try {
             BSpan span = tracedSpan(environment);
             if (span == null) {
@@ -234,9 +269,18 @@ public final class ActiveMQTracingUtil {
             Map<String, String> messageTags = inboundTags(message, destinationName(destination));
             tags.putAll(messageTags);
             span.addTags(tags);
+            // The receive span starts before the message exists, so it links to the send instead of being its child.
+            String eventId = messageTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID);
+            Map<String, String> sendContext = traceContextOf(message);
+            if (ActiveMQSpanLink.isSupported() && !sendContext.isEmpty()) {
+                new ActiveMQSpanLink(sendContext, linkAttributes(eventId,
+                        messageTags.get(ActiveMQObservabilityConstants.TAG_DESTINATION_NAME))).addTo(span);
+            }
             if (autoAcknowledge) {
-                addSettledEvent(span, new SettledMessage(messageTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID),
+                addSettledEvent(span, new SettledMessage(eventId,
                         ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE));
+            } else {
+                trackHandler(session, eventId, span);
             }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to trace an ActiveMQ receive", t);
@@ -273,10 +317,19 @@ public final class ActiveMQTracingUtil {
             return;
         }
         try {
+            forgetOnTransportFailure(session);
             DELIVERIES.computeIfAbsent(session, s -> new Deliveries(maxRedeliveries(consumer)))
                     .track(UnsettledMessage.of(message));
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to track an ActiveMQ delivery", t);
+        }
+    }
+
+    // The settlement links to the span that received the message: a pull receive or a listener's handler.
+    static void trackHandler(Session session, String messageId, BSpan handlerSpan) {
+        Deliveries deliveries = DELIVERIES.get(session);
+        if (deliveries != null) {
+            deliveries.link(messageId, handlerSpan.extractContextAsHttpHeaders());
         }
     }
 
@@ -358,7 +411,7 @@ public final class ActiveMQTracingUtil {
                 : ActiveMQObservabilityConstants.OUTCOME_ACCEPTED;
         String reason = failed ? failureReason : ActiveMQObservabilityConstants.NONE;
         return deliveries.settleAll().stream()
-                .map(message -> new SettledMessage(message.messageId(), outcome, reason)).toList();
+                .map(message -> message.settled(outcome, reason)).toList();
     }
 
     // All the messages a rollback hands back share its outcome, which the most recent one decides.
@@ -383,7 +436,7 @@ public final class ActiveMQTracingUtil {
             String reason = deadLettered ? ActiveMQObservabilityConstants.REASON_REDELIVERY_EXHAUSTED
                     : Objects.equals(message.messageId(), failedId) ? failedReason
                     : ActiveMQObservabilityConstants.NONE;
-            settled.add(new SettledMessage(message.messageId(), outcome, reason));
+            settled.add(message.settled(outcome, reason));
         }
         return settled;
     }
@@ -405,10 +458,12 @@ public final class ActiveMQTracingUtil {
                 return;
             }
             List<SettledMessage> settled = settlement.settle(deliveries);
-            BSpan span = tracedSpan(environment);
+            ObserverContext observerContext = tracedContext(environment);
+            BSpan span = spanOf(observerContext);
             // A settlement that found nothing to settle has no stage or outcome to report.
             if (span != null && !settled.isEmpty()) {
                 tagSettlement(span, settled);
+                linkSettled(span, settled, traceContextOfParent(observerContext));
             }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to trace an ActiveMQ settlement", t);
@@ -438,6 +493,84 @@ public final class ActiveMQTracingUtil {
         span.addTags(tags);
     }
 
+    // A span has one parent but many links, so a settlement links to each message it settles. No link to the handler
+    // of the settlement's own delivery: it is already the parent.
+    private static void linkSettled(BSpan span, List<SettledMessage> settled, Map<String, String> parentContext) {
+        if (!ActiveMQSpanLink.isSupported()) {
+            return;
+        }
+        settled.stream().map(SettledMessage::link)
+                .filter(link -> link != null && !link.pointsTo(parentContext))
+                .limit(ActiveMQObservabilityConstants.MAX_SPAN_LINKS)
+                .forEach(link -> link.addTo(span));
+    }
+
+    private static Map<String, String> linkAttributes(String eventId, String destinationName) {
+        Map<String, String> attributes = new HashMap<>();
+        if (eventId != null) {
+            attributes.put(ActiveMQObservabilityConstants.TAG_EVENT_ID, eventId);
+        }
+        if (destinationName != null) {
+            attributes.put(ActiveMQObservabilityConstants.TAG_DESTINATION_NAME, destinationName);
+        }
+        return attributes;
+    }
+
+    private static Map<String, String> traceContextOfParent(ObserverContext observerContext) {
+        BSpan parentSpan = spanOf(observerContext.getParent());
+        return parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders();
+    }
+
+    // ActiveMQ hands back what a session had in progress when its transport fails (a failover reconnect included),
+    // and the broker redelivers it, so the connection's sessions have nothing left to settle.
+    private static void forgetOnTransportFailure(Session session) {
+        if (session instanceof ActiveMQSession activeMQSession) {
+            ActiveMQConnection connection = activeMQSession.getConnection();
+            if (LISTENED_CONNECTIONS.add(connection)) {
+                connection.addTransportListener(new TransportFailureListener(connection));
+            }
+        }
+    }
+
+    private static void forgetSessionsOf(ActiveMQConnection connection) {
+        DELIVERIES.keySet().removeIf(session -> session instanceof ActiveMQSession activeMQSession
+                && activeMQSession.getConnection() == connection);
+    }
+
+    private static final class TransportFailureListener implements TransportListener {
+
+        private final WeakReference<ActiveMQConnection> connection;
+
+        TransportFailureListener(ActiveMQConnection connection) {
+            this.connection = new WeakReference<>(connection);
+        }
+
+        @Override
+        public void onCommand(Object command) {
+        }
+
+        @Override
+        public void onException(IOException error) {
+            forget();
+        }
+
+        @Override
+        public void transportInterupted() {
+            forget();
+        }
+
+        @Override
+        public void transportResumed() {
+        }
+
+        private void forget() {
+            ActiveMQConnection failed = connection.get();
+            if (failed != null) {
+                forgetSessionsOf(failed);
+            }
+        }
+    }
+
     // The settlement of a message that has no span of its own, or one of several a call settles.
     static void addSettledEvent(BSpan span, SettledMessage message) {
         AttributesBuilder attributes = Attributes.builder()
@@ -457,10 +590,14 @@ public final class ActiveMQTracingUtil {
 
     // Null when tracing is off or the call is not observed.
     private static BSpan tracedSpan(Environment environment) {
-        if (!ObserveUtils.isTracingEnabled()) {
-            return null;
-        }
-        ObserverContext observerContext = observedContext(environment);
+        return spanOf(tracedContext(environment));
+    }
+
+    private static ObserverContext tracedContext(Environment environment) {
+        return ObserveUtils.isTracingEnabled() ? observedContext(environment) : null;
+    }
+
+    private static BSpan spanOf(ObserverContext observerContext) {
         return observerContext == null ? null : observerContext.getSpan();
     }
 
@@ -478,13 +615,13 @@ public final class ActiveMQTracingUtil {
     }
 
     /**
-     * The unsettled messages of one session, in the order they arrived. A JMS acknowledge, commit or rollback settles
-     * all of them, so only the whole list is taken. It is bounded, dropping the oldest, so that a session that never
-     * settles can't grow it without limit.
+     * The unsettled messages of one session, by message ID in the order they arrived. A JMS acknowledge, commit or
+     * rollback settles all of them, so only the whole list is taken. It is bounded, dropping the oldest, so that a
+     * session that never settles can't grow it without limit.
      */
     static final class Deliveries {
 
-        private final ArrayDeque<UnsettledMessage> messages = new ArrayDeque<>();
+        private final Map<String, UnsettledMessage> messages = new LinkedHashMap<>();
         private final int maxRedeliveries;
 
         Deliveries(int maxRedeliveries) {
@@ -492,14 +629,23 @@ public final class ActiveMQTracingUtil {
         }
 
         synchronized void track(UnsettledMessage message) {
-            messages.addLast(message);
+            // A message tracked again is the newest, which a rollback's outcome depends on.
+            messages.remove(message.messageId());
+            messages.put(message.messageId(), message);
+            Iterator<String> oldest = messages.keySet().iterator();
             while (messages.size() > ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES) {
-                messages.pollFirst();
+                oldest.next();
+                oldest.remove();
             }
         }
 
+        // Links a tracked message's settlement to another span, keeping its place in the order.
+        synchronized void link(String messageId, Map<String, String> linkContext) {
+            messages.computeIfPresent(messageId, (id, message) -> message.linkedTo(linkContext));
+        }
+
         synchronized List<UnsettledMessage> settleAll() {
-            List<UnsettledMessage> settled = new ArrayList<>(messages);
+            List<UnsettledMessage> settled = new ArrayList<>(messages.values());
             messages.clear();
             return settled;
         }
