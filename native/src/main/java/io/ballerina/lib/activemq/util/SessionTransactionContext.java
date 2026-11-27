@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.util;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.transactions.TransactionResourceManager;
 import jakarta.jms.JMSException;
@@ -148,18 +149,20 @@ public final class SessionTransactionContext {
     /**
      * Rolls back the session. If a transaction is using it, that transaction can then only roll back.
      *
+     * @return true if the session was rolled back now, false if the transaction will roll it back
      * @throws JMSException if the rollback fails
      */
-    public void rollbackUnsettled() throws JMSException {
+    public boolean rollbackUnsettled() throws JMSException {
         synchronized (this) {
             if (activeTransactionId != null) {
                 rollbackOnly = true;
-                return;
+                return false;
             }
             outsideCalls++;
         }
         try {
             rollbackSession();
+            return true;
         } finally {
             endOutsideCall();
         }
@@ -225,6 +228,10 @@ public final class SessionTransactionContext {
         boolean failedAfterSettling = rollbackOnly;
         activeTransactionId = null;
         rollbackOnly = false;
+        if (receives) {
+            // The block's commit or rollback settled what the session had received.
+            ActiveMQTracingUtil.forgetUnsettled(session);
+        }
         if (failedAfterSettling) {
             try {
                 rollbackSession();

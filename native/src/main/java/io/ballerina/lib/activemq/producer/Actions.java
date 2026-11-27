@@ -145,8 +145,10 @@ public final class Actions {
         if (state == null) {
             return null;
         }
-        return SessionResourceUtils.close(state, state.connection, () -> state.closed,
+        Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "producer");
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     private static void traceCall(Environment environment, ProducerState state) {

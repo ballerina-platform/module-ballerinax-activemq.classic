@@ -39,6 +39,8 @@ import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 import org.apache.activemq.ActiveMQConnectionFactory;
 
+import java.util.function.Consumer;
+
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
 import static io.ballerina.lib.activemq.util.CommonUtils.createError;
 import static io.ballerina.lib.activemq.util.CommonUtils.getAcknowledgementMode;
@@ -53,6 +55,7 @@ public final class Actions {
 
     private static final class ConsumerState {
         final Connection connection;
+        final Session session;
         final MessageConsumer consumer;
         final Destination destination;
         final Object sessionLock = new Object();
@@ -64,6 +67,7 @@ public final class Actions {
         ConsumerState(Connection connection, Session session, MessageConsumer consumer, Destination destination,
                       int sessionMode) {
             this.connection = connection;
+            this.session = session;
             this.consumer = consumer;
             this.destination = destination;
             this.autoAcknowledge = sessionMode == Session.AUTO_ACKNOWLEDGE
@@ -145,6 +149,10 @@ public final class Actions {
         try {
             synchronized (state.sessionLock) {
                 jmsMsg = blockingReceive.run(state);
+                // Under the lock, so that an acknowledge or commit can't settle the message before it is tracked.
+                if (jmsMsg != null && !state.autoAcknowledge) {
+                    ActiveMQTracingUtil.trackDelivery(state.session, state.consumer, jmsMsg);
+                }
             }
             // Before binding: a message that can't be bound has still been taken from the broker.
             ActiveMQTracingUtil.traceReceive(environment, state.destination, jmsMsg, state.autoAcknowledge);
@@ -182,6 +190,13 @@ public final class Actions {
      */
     public static Object acknowledge(Environment environment, BObject bConsumer, BMap<BString, Object> message) {
         traceCall(environment, bConsumer);
+        Object result = acknowledgeMessage(environment, bConsumer, message);
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
+    }
+
+    private static Object acknowledgeMessage(Environment environment, BObject bConsumer,
+                                             BMap<BString, Object> message) {
         // Must run on the calling strand.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
             return joinTransaction(bConsumer, message);
@@ -193,29 +208,43 @@ public final class Actions {
         Object nativeState = message.getNativeData(NATIVE_STATE);
         if (nativeState instanceof ConsumerState state) {
             synchronized (state.sessionLock) {
-                return doAcknowledge(jmsMsg);
+                return doAcknowledge(environment, state.session, jmsMsg);
             }
         }
-        return doAcknowledge(jmsMsg);
+        return doAcknowledge(environment, null, jmsMsg);
     }
 
-    private static Object doAcknowledge(Message jmsMsg) {
+    // The session is the one that received the message, whose messages the acknowledge settles; null if unknown.
+    private static Object doAcknowledge(Environment environment, Session session, Message jmsMsg) {
         try {
             jmsMsg.acknowledge();
         } catch (JMSException e) {
+            if (session != null) {
+                ActiveMQTracingUtil.traceAcknowledge(environment, session, true);
+            }
             return createError(ACTIVEMQ_ERROR, "Failed to acknowledge message: " + e.getMessage(), e);
+        }
+        if (session != null) {
+            ActiveMQTracingUtil.traceAcknowledge(environment, session, false);
         }
         return null;
     }
 
     public static Object commit(Environment environment, BObject bConsumer) {
         traceCall(environment, bConsumer);
-        return settleExplicitly(bConsumer, "commit", "commit", SessionTransactionContext::commitSession);
+        Object result = settleExplicitly(bConsumer, "commit", "commit", SessionTransactionContext::commitSession,
+                failed -> ActiveMQTracingUtil.traceCommit(environment, sessionOf(bConsumer), failed));
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     public static Object rollback(Environment environment, BObject bConsumer) {
         traceCall(environment, bConsumer);
-        return settleExplicitly(bConsumer, "rollback", "roll back", SessionTransactionContext::rollbackSession);
+        Object result = settleExplicitly(bConsumer, "rollback", "roll back",
+                SessionTransactionContext::rollbackSession,
+                failed -> ActiveMQTracingUtil.traceRollback(environment, sessionOf(bConsumer)));
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     public static Object close(Environment environment, BObject bConsumer) {
@@ -224,8 +253,11 @@ public final class Actions {
         if (state == null) {
             return null;
         }
-        return SessionResourceUtils.close(state, state.connection, () -> state.closed,
+        Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "consumer");
+        ActiveMQTracingUtil.forgetUnsettled(state.session);
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
     }
 
     @FunctionalInterface
@@ -262,8 +294,10 @@ public final class Actions {
         return state.transactionContext.joinCurrentTransaction();
     }
 
+    // traceSettled is told whether the settlement failed, once the session has run it.
     private static Object settleExplicitly(BObject bConsumer, String method, String operation,
-                                           SessionTransactionContext.Settlement settlement) {
+                                           SessionTransactionContext.Settlement settlement,
+                                           Consumer<Boolean> traceSettled) {
         ConsumerState state = (ConsumerState) bConsumer.getNativeData(NATIVE_STATE);
         if (state == null || state.transactionContext == null) {
             return execute(bConsumer, method + " transaction", consumerState -> {
@@ -273,9 +307,19 @@ public final class Actions {
         }
         return state.transactionContext.settleExplicitly(operation,
                 () -> execute(bConsumer, method + " transaction", consumerState -> {
-                    settlement.run(consumerState.transactionContext);
+                    try {
+                        settlement.run(consumerState.transactionContext);
+                    } catch (JMSException e) {
+                        traceSettled.accept(true);
+                        throw e;
+                    }
+                    traceSettled.accept(false);
                     return null;
                 }));
+    }
+
+    private static Session sessionOf(BObject bConsumer) {
+        return bConsumer.getNativeData(NATIVE_STATE) instanceof ConsumerState state ? state.session : null;
     }
 
     private static void traceCall(Environment environment, BObject bConsumer) {

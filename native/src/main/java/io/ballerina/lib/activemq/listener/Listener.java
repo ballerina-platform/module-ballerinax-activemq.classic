@@ -124,7 +124,7 @@ public final class Listener {
             consumer = getConsumer(session, svcConfig);
 
             MessageDispatcher messageDispatcher = new MessageDispatcher(env.getRuntime(), nativeService, connection,
-                    session, sessionAckMode == Session.SESSION_TRANSACTED);
+                    session, consumer, sessionAckMode == Session.SESSION_TRANSACTED);
             MessageReceiver receiver = new MessageReceiver(session, consumer, messageDispatcher);
             messageDispatcher.setReceiver(receiver);
             completeAttachment(Boolean.TRUE.equals(started), receiver, consumer, session, () -> {

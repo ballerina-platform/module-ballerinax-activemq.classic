@@ -59,7 +59,7 @@ public final class ActiveMQObservabilityConstants {
     static final String TAG_EVENT_REDELIVERY_COUNT = "event.redelivery_count";
 
     // The value of a tag that has nothing to report, so that every series of a metric has the same keys.
-    static final String NONE = "none";
+    public static final String NONE = "none";
 
     static final String MODULE_ORG = "ballerinax";
     static final String MODULE_ACTIVEMQ = "activemq.classic";
