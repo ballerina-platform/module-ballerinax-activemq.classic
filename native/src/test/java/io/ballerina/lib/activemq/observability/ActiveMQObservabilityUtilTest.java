@@ -19,16 +19,25 @@
 package io.ballerina.lib.activemq.observability;
 
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
+import jakarta.jms.JMSException;
 import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.ActiveMQTempQueue;
 import org.apache.activemq.command.ActiveMQTempTopic;
+import org.apache.activemq.command.ActiveMQTextMessage;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
+import java.util.Map;
+
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertTrue;
 
 public class ActiveMQObservabilityUtilTest {
+
+    private static final String TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     @DataProvider
     public Object[][] remoteAddresses() {
@@ -104,5 +113,51 @@ public class ActiveMQObservabilityUtilTest {
     @Test
     public void errorTypeIsNoneWithoutAnError() {
         assertEquals(ActiveMQObservabilityUtil.errorType(null), "none");
+    }
+
+    @Test
+    public void traceContextIsReadFromTheMessage() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setStringProperty("traceparent", TRACEPARENT);
+        message.setStringProperty("tracestate", "vendor=1");
+        message.setStringProperty("baggage", "user=1");
+        assertEquals(ActiveMQObservabilityUtil.traceContextOf(message),
+                Map.of("traceparent", TRACEPARENT, "tracestate", "vendor=1"));
+    }
+
+    @Test
+    public void traceContextIsEmptyWithoutTraceparent() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setStringProperty("tracestate", "vendor=1");
+        assertTrue(ActiveMQObservabilityUtil.traceContextOf(message).isEmpty());
+    }
+
+    @Test
+    public void writtenTraceContextReplacesTheUsersProperties() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setStringProperty("traceparent", "user value");
+        message.setStringProperty("tracestate", "stale=1");
+        message.setStringProperty("orderId", "42");
+        ActiveMQObservabilityUtil.writeTraceContext(message, Map.of("traceparent", TRACEPARENT));
+        assertEquals(message.getStringProperty("traceparent"), TRACEPARENT);
+        assertNull(message.getStringProperty("tracestate"));
+        assertEquals(message.getStringProperty("orderId"), "42");
+    }
+
+    @Test
+    public void nothingIsWrittenWithoutATraceparent() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setStringProperty("tracestate", "user=1");
+        ActiveMQObservabilityUtil.writeTraceContext(message, Map.of());
+        assertEquals(message.getStringProperty("tracestate"), "user=1");
+        assertNull(message.getStringProperty("traceparent"));
+    }
+
+    @Test
+    public void traceContextPropertiesAreRecognised() {
+        assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("traceparent"));
+        assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("tracestate"));
+        assertFalse(ActiveMQObservabilityUtil.isTraceContextProperty("baggage"));
+        assertFalse(ActiveMQObservabilityUtil.isTraceContextProperty("Traceparent"));
     }
 }

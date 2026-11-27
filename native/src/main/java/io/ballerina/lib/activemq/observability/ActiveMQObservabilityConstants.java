@@ -69,8 +69,8 @@ public final class ActiveMQObservabilityConstants {
     static final String DIRECTION_INBOUND = "inbound";
     static final String DIRECTION_OUTBOUND = "outbound";
 
-    static final String DESTINATION_KIND_QUEUE = "queue";
-    static final String DESTINATION_KIND_TOPIC = "topic";
+    public static final String DESTINATION_KIND_QUEUE = "queue";
+    public static final String DESTINATION_KIND_TOPIC = "topic";
     static final String TEMPORARY_QUEUE = "temporary_queue";
     static final String TEMPORARY_TOPIC = "temporary_topic";
     // ActiveMQ's default virtual topic naming: consumers read Consumer.<group>.VirtualTopic.<name>.

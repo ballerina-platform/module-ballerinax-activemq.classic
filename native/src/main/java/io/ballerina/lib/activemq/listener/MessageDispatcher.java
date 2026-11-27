@@ -18,6 +18,8 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.observability.ActiveMQDeliveryObserverContext;
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
@@ -34,12 +36,16 @@ import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
+import io.ballerina.runtime.observability.ObservabilityConstants;
+import io.ballerina.runtime.observability.ObserveUtils;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.Session;
 
 import java.io.PrintStream;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_CONNECTION;
@@ -61,6 +67,8 @@ public class MessageDispatcher {
     private final Connection connection;
     private final Session session;
     private final String destinationName;
+    private final String destinationKind;
+    private final String subscriberName;
     private final SessionTransactionContext transactionContext;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
@@ -79,7 +87,13 @@ public class MessageDispatcher {
         this.nativeService = nativeService;
         this.connection = connection;
         this.session = session;
-        this.destinationName = destinationNameOf(nativeService.getServiceConfig());
+        ServiceConfig serviceConfig = nativeService.getServiceConfig();
+        this.destinationName = destinationNameOf(serviceConfig);
+        TopicConfig topicConfig = serviceConfig instanceof TopicConfig config ? config : null;
+        this.destinationKind = topicConfig != null ? ActiveMQObservabilityConstants.DESTINATION_KIND_TOPIC
+                : ActiveMQObservabilityConstants.DESTINATION_KIND_QUEUE;
+        this.subscriberName = topicConfig != null && Listener.DURABLE.equals(topicConfig.consumerType())
+                ? topicConfig.subscriberName() : null;
         this.transactionContext = transacted
                 ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
     }
@@ -96,22 +110,37 @@ public class MessageDispatcher {
     public void onMessage(Message message) {
         try {
             boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
-            StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, null);
+            StrandMetadata metadata = new StrandMetadata(isConcurrentSafe,
+                    observedProperties(ON_MESSAGE_METHOD, message));
             Object[] params = getOnMessageParams(message);
             Object result = ballerinaRuntime.callMethod(
                     nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
             if (result instanceof BError bError) {
                 rollbackFailedDelivery();
-                onError(bError);
+                onError(bError, observedProperties(ON_ERROR_METHOD, message));
             }
         } catch (BError bError) {
             rollbackFailedDelivery();
             bError.printStackTrace();
         } catch (JMSException | ActiveMQDatabindingException e) {
             undoDelivery();
-            onError(e);
+            onError(e, observedProperties(ON_ERROR_METHOD, message));
             throw new ActiveMQMessageProcessingException(e);
         }
+    }
+
+    /**
+     * The strand properties of a handler call: its observer context, which carries the message's trace context so
+     * that the handler span is a child of the send span. Null when observability is off.
+     */
+    private Map<String, Object> observedProperties(String handlerName, Message message) {
+        if (!ObserveUtils.isObservabilityEnabled()) {
+            return null;
+        }
+        Map<String, Object> properties = new HashMap<>();
+        properties.put(ObservabilityConstants.KEY_OBSERVER_CONTEXT, new ActiveMQDeliveryObserverContext(
+                connection, destinationName, destinationKind, subscriberName, handlerName, message));
+        return properties;
     }
 
     /**
@@ -214,6 +243,11 @@ public class MessageDispatcher {
      * @param t  the throwable/error that occurred
      */
     public void onError(Throwable t) {
+        onError(t, observedProperties(ON_ERROR_METHOD, null));
+    }
+
+    // The properties are built by the caller, on the delivery thread, because they read the message.
+    private void onError(Throwable t, Map<String, Object> properties) {
         Thread.startVirtualThread(() -> {
             try {
                 ERR_OUT.println("Unexpected error occurred while message processing: " + t.getMessage());
@@ -225,7 +259,7 @@ public class MessageDispatcher {
                 String message = t.getMessage() != null ? t.getMessage() : "Failed to fetch the message";
                 BError error = createError(ACTIVEMQ_ERROR, message, t);
                 boolean isConcurrentSafe = nativeService.isOnErrorMethodIsolated();
-                StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, null);
+                StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, properties);
                 Object result = ballerinaRuntime.callMethod(
                         nativeService.getConsumerService(), ON_ERROR_METHOD, metadata, error);
                 onErrorCallback.notifySuccess(result);
