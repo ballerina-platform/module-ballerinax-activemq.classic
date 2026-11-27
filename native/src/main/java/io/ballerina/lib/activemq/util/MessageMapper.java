@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.util;
 
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil;
 import io.ballerina.runtime.api.creators.TypeCreator;
 import io.ballerina.runtime.api.creators.ValueCreator;
 import io.ballerina.runtime.api.types.ArrayType;
@@ -187,6 +188,10 @@ public class MessageMapper {
         Enumeration<?> propNames = message.getPropertyNames();
         while (propNames.hasMoreElements()) {
             String name = (String) propNames.nextElement();
+            if (ActiveMQObservabilityUtil.isTraceContextProperty(name)) {
+                // Connector data, not the user's.
+                continue;
+            }
             Object value = message.getObjectProperty(name);
             BString bName = StringUtils.fromString(name);
             if (value instanceof String s) {

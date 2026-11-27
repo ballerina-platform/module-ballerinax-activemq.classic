@@ -21,18 +21,22 @@ package io.ballerina.lib.activemq.observability;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.ObserverContext;
+import io.ballerina.runtime.observability.tracer.BSpan;
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
+import jakarta.jms.Message;
 
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.destinationTemplate;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.standardTags;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.writeTraceContext;
 
 /**
  * Providing tracing functionality to ActiveMQ. The tags added to a call's observer context reach both its span and
- * the runtime's metrics for the call.
+ * the runtime's metrics for the call. Trace context travels in the {@code traceparent} and {@code tracestate} JMS
+ * string properties.
  *
  * @since 0.1.0
  */
@@ -79,6 +83,27 @@ public final class ActiveMQTracingUtil {
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to tag an ActiveMQ Caller call", t);
         }
+    }
+
+    /**
+     * Writes the trace context of the call's span into an outgoing message, replacing any the user set.
+     *
+     * @param environment the environment of the send
+     * @param message     the message about to be sent
+     */
+    public static void injectTraceContext(Environment environment, Message message) {
+        try {
+            BSpan span = ObserveUtils.isTracingEnabled() ? spanOf(observedContext(environment)) : null;
+            if (span != null) {
+                writeTraceContext(message, span.extractContextAsHttpHeaders());
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to inject trace context into an ActiveMQ message", t);
+        }
+    }
+
+    private static BSpan spanOf(ObserverContext observerContext) {
+        return observerContext == null ? null : observerContext.getSpan();
     }
 
     private static void setCallTags(ObserverContext observerContext, Connection connection, String type,

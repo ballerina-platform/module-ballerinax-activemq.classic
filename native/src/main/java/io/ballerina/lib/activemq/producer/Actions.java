@@ -110,6 +110,7 @@ public final class Actions {
             Destination dest = MessageMapper.toJmsDestination(state.session, destination);
             ActiveMQTracingUtil.traceClientCall(environment, state.connection, dest);
             Message jmsMsg = MessageMapper.toJmsMessage(state.session, bMessage);
+            ActiveMQTracingUtil.injectTraceContext(environment, jmsMsg);
             state.producer.send(dest, jmsMsg, MessageMapper.getDeliveryMode(bMessage),
                     MessageMapper.getPriority(bMessage), MessageMapper.getTTL(bMessage));
             return null;
