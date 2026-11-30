@@ -18,7 +18,7 @@
 
 package io.ballerina.lib.activemq.observability;
 
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.SettledMessage;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
 import io.ballerina.lib.activemq.util.ModuleUtils;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.Module;
@@ -28,6 +28,9 @@ import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.ObserverContext;
 import io.ballerina.runtime.observability.tracer.BSpan;
 import io.opentelemetry.api.trace.StatusCode;
+import jakarta.jms.Connection;
+import jakarta.jms.Destination;
+import jakarta.jms.Message;
 import jakarta.jms.Session;
 import org.apache.activemq.ActiveMQSession;
 
@@ -62,6 +65,8 @@ public final class ActiveMQTransactionTrace {
     private final String type;
     private final boolean receives;
     private final List<ActiveMQSpanLink> sendLinks = new ArrayList<>();
+    // The block's sends by destination, {count, bytes}, counted as published when it commits.
+    private final Map<EventSource, long[]> pendingSends = new HashMap<>();
     private boolean started = false;
     private BSpan parentSpan = null;
     private String serviceName = null;
@@ -105,8 +110,29 @@ public final class ActiveMQTransactionTrace {
     }
 
     /**
-     * Ends the session's part in the block: settles the messages it received and, when an operation was traced,
-     * traces the commit or rollback.
+     * Records a send of the block. Its message is published when the block commits.
+     *
+     * @param environment the environment of the send
+     * @param destination the destination of the send
+     * @param message     the sent message
+     */
+    public synchronized void recordSend(Environment environment, Destination destination, Message message) {
+        record(environment, ActiveMQTracingUtil.sendLinks(environment, destination, message));
+        if (!ObserveUtils.isMetricsEnabled()) {
+            return;
+        }
+        try {
+            long[] sends = pendingSends.computeIfAbsent(EventSource.client(destination), source -> new long[2]);
+            sends[0]++;
+            sends[1] += Math.max(ActiveMQObservabilityUtil.bodySize(message), 0);
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to count a send of an ActiveMQ transaction", t);
+        }
+    }
+
+    /**
+     * Ends the session's part in the block: counts its sends as published when the block commits, settles the
+     * messages it received and, when an operation was traced, traces the commit or rollback.
      *
      * @param session         the session
      * @param commitRequested whether the block was committed; otherwise it was rolled back
@@ -115,13 +141,21 @@ public final class ActiveMQTransactionTrace {
      */
     public synchronized void finish(Session session, boolean commitRequested, Outcome outcome, BError failure) {
         try {
-            List<SettledMessage> settled = receives ? ActiveMQTracingUtil.settleBlock(session, outcome) : List.of();
+            if (commitRequested) {
+                // A rolled back block's messages are discarded, never published.
+                Connection connection = ActiveMQSettlementUtil.connectionOf(session);
+                BError publishError = outcome == Outcome.COMMITTED ? null : failure;
+                pendingSends.forEach((source, sends) ->
+                        ActiveMQMetricsUtil.recordPublished(connection, source, sends[0], sends[1], publishError));
+            }
+            List<SettledMessage> settled = receives ? ActiveMQSettlementUtil.settleBlock(session, outcome) : List.of();
             if (started && ObserveUtils.isTracingEnabled()) {
                 traceEnd(session, commitRequested, outcome, failure, settled);
             }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to trace the end of an ActiveMQ transaction", t);
         } finally {
+            pendingSends.clear();
             sendLinks.clear();
             started = false;
             parentSpan = null;

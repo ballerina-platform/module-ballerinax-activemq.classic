@@ -18,8 +18,8 @@
 
 package io.ballerina.lib.activemq.observability;
 
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.Deliveries;
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.UnsettledMessage;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.Deliveries;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.UnsettledMessage;
 import jakarta.jms.JMSException;
 import org.apache.activemq.command.ActiveMQTextMessage;
 import org.testng.annotations.DataProvider;
@@ -39,7 +39,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void settlementTakesEveryMessageInArrivalOrder() {
-        Deliveries deliveries = new Deliveries(6);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 1));
         deliveries.track(unsettled("ID:3", 0));
@@ -51,7 +51,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void trackingIsBoundedByDroppingTheOldest() {
-        Deliveries deliveries = new Deliveries(6);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
         int limit = ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES;
         for (int i = 0; i < limit + 5; i++) {
             deliveries.track(unsettled("ID:" + i, 0));
@@ -79,7 +79,7 @@ public class ActiveMQDeliveryTrackingTest {
     @Test(dataProvider = "rollbacks")
     public void rollbackOutcomeFollowsTheRedeliveryPolicy(int redeliveryCounter, int maxRedeliveries,
                                                           String outcome) {
-        assertEquals(ActiveMQTracingUtil.rollbackOutcome(redeliveryCounter, maxRedeliveries), outcome);
+        assertEquals(ActiveMQSettlementUtil.rollbackOutcome(redeliveryCounter, maxRedeliveries), outcome);
     }
 
     @Test
@@ -91,16 +91,17 @@ public class ActiveMQDeliveryTrackingTest {
     }
 
     @Test
-    public void unsettledMessageLinksToItsSendUntilRelinked() throws JMSException {
+    public void unsettledMessageReadsNoTraceContextWithTracingOff() throws JMSException {
+        // The unit tests run with tracing off, when nothing is written or read (spec 8.2): metrics alone track it.
         ActiveMQTextMessage message = new ActiveMQTextMessage();
         message.setJMSMessageID("ID:1");
         message.setStringProperty("traceparent", SEND);
-        assertEquals(UnsettledMessage.of(message).linkContext(), Map.of("traceparent", SEND));
+        assertEquals(UnsettledMessage.of(message).linkContext(), Map.of());
     }
 
     @Test
     public void relinkingKeepsTheArrivalOrder() {
-        Deliveries deliveries = new Deliveries(6);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 0));
         deliveries.link("ID:1", Map.of("traceparent", HANDLER));
@@ -111,7 +112,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void aMessageTrackedAgainIsTheNewest() {
-        Deliveries deliveries = new Deliveries(6);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 0));
         deliveries.track(unsettled("ID:1", 1));

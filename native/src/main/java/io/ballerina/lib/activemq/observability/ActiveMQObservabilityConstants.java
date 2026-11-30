@@ -77,6 +77,8 @@ public final class ActiveMQObservabilityConstants {
     static final String VIRTUAL_TOPIC_CONSUMER_PREFIX = "Consumer.";
     static final String VIRTUAL_TOPIC_PREFIX = "VirtualTopic.";
 
+    // The type of the classic:Error the connector returns, as for a failed acknowledge or commit.
+    static final String ERROR_TYPE_ERROR = "Error";
     static final String ERROR_TYPE_OTHER = "_OTHER";
 
     static final String EVENT_TYPE_MESSAGE = "message";
@@ -111,6 +113,12 @@ public final class ActiveMQObservabilityConstants {
     // W3C Trace Context fields, carried as JMS string properties.
     static final String TRACEPARENT = "traceparent";
     static final String TRACESTATE = "tracestate";
+
+    // The counters of the Observability Standard for Event Integrations, section 1.1.
+    static final String METRIC_EVENT_TOTAL = "event_total";
+    static final String METRIC_EVENT_TOTAL_DESCRIPTION = "Events that finished a stage, by stage and outcome";
+    static final String METRIC_BYTES_TRANSFERRED = "event_bytes_transferred_total";
+    static final String METRIC_BYTES_TRANSFERRED_DESCRIPTION = "Payload bytes moved, by direction";
 
     static final int MAX_SPAN_LINKS = 128;
     static final int MAX_TRACKED_DELIVERIES = 10000;

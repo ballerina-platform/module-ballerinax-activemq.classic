@@ -18,13 +18,14 @@
 
 package io.ballerina.lib.activemq.util;
 
-import io.ballerina.lib.activemq.observability.ActiveMQSpanLink;
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQTransactionTrace;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.transactions.TransactionResourceManager;
+import jakarta.jms.Destination;
 import jakarta.jms.JMSException;
+import jakarta.jms.Message;
 import jakarta.jms.Session;
 
 import java.io.PrintStream;
@@ -105,13 +106,14 @@ public final class SessionTransactionContext {
     }
 
     /**
-     * Records links to the spans of operations in the transaction, such as sends, for its commit or rollback span.
+     * Records a send in the transaction, which publishes its message when it commits.
      *
-     * @param environment the environment of the operation
-     * @param links       the links
+     * @param environment the environment of the send
+     * @param destination the destination of the send
+     * @param message     the sent message
      */
-    public void addSpanLinks(Environment environment, List<ActiveMQSpanLink> links) {
-        trace.record(environment, links);
+    public void recordSend(Environment environment, Destination destination, Message message) {
+        trace.recordSend(environment, destination, message);
     }
 
     // Traces the end of the session's part in its transaction block.
@@ -256,7 +258,7 @@ public final class SessionTransactionContext {
         rollbackOnly = false;
         if (failedAfterSettling) {
             // finishTrace settled what the block received; what the session received since is handed back here.
-            ActiveMQTracingUtil.forgetUnsettled(session);
+            ActiveMQSettlementUtil.forgetUnsettled(session);
             try {
                 rollbackSession();
             } catch (JMSException e) {

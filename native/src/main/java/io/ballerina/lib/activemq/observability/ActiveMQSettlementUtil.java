@@ -1,0 +1,429 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com)
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package io.ballerina.lib.activemq.observability;
+
+import io.ballerina.runtime.api.Environment;
+import io.ballerina.runtime.observability.ObserveUtils;
+import io.ballerina.runtime.observability.tracer.BSpan;
+import jakarta.jms.Connection;
+import jakarta.jms.Destination;
+import jakarta.jms.JMSException;
+import jakarta.jms.Message;
+import jakarta.jms.MessageConsumer;
+import jakarta.jms.Session;
+import org.apache.activemq.ActiveMQConnection;
+import org.apache.activemq.ActiveMQMessageConsumer;
+import org.apache.activemq.ActiveMQSession;
+import org.apache.activemq.RedeliveryPolicy;
+import org.apache.activemq.transport.TransportListener;
+
+import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.redeliveryCount;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.traceContextOf;
+
+/**
+ * Tracks the messages a session has received but not settled, in client acknowledge and transacted modes, and
+ * settles them: on the acknowledge, commit or rollback that settles them, on a transaction block's commit or
+ * rollback, or after a delivery fails. Settlements are counted by {@link ActiveMQMetricsUtil} and reported on spans
+ * by {@link ActiveMQTracingUtil}.
+ *
+ * @since 0.1.0
+ */
+public final class ActiveMQSettlementUtil {
+
+    private static final Logger LOGGER = Logger.getLogger(ActiveMQSettlementUtil.class.getName());
+
+    // Unsettled messages per session. Only client acknowledge and transacted sessions track them: the auto modes
+    // settle each message as it is received.
+    private static final Map<Session, Deliveries> DELIVERIES = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<ActiveMQConnection> LISTENED_CONNECTIONS = Collections.newSetFromMap(
+            Collections.synchronizedMap(new WeakHashMap<>()));
+
+    /**
+     * How a message was settled, for the span that settled it and the count of settlements.
+     *
+     * @param eventId the message ID
+     * @param outcome {@code accepted}, {@code released} or {@code dead_lettered}
+     * @param reason  the outcome reason, or {@code none}
+     * @param link    the link to the span that received the message, or null
+     */
+    public record SettledMessage(String eventId, String outcome, String reason, ActiveMQSpanLink link) {
+
+        public SettledMessage(String eventId, String outcome, String reason) {
+            this(eventId, outcome, reason, null);
+        }
+    }
+
+    // A message its session hasn't settled yet, with the trace context its settlement links to.
+    record UnsettledMessage(String messageId, int redeliveryCounter, String destinationName,
+                            Map<String, String> linkContext) {
+
+        UnsettledMessage {
+            linkContext = Map.copyOf(linkContext);
+        }
+
+        // Linked to the span that sent it until the span that receives it is known.
+        static UnsettledMessage of(Message message) throws JMSException {
+            Destination destination = message.getJMSDestination();
+            return new UnsettledMessage(message.getJMSMessageID(), redeliveryCount(message),
+                    destination == null ? ActiveMQObservabilityConstants.NONE
+                            : ActiveMQObservabilityUtil.destinationName(destination),
+                    ObserveUtils.isTracingEnabled() ? traceContextOf(message) : Map.of());
+        }
+
+        UnsettledMessage linkedTo(Map<String, String> context) {
+            return new UnsettledMessage(messageId, redeliveryCounter, destinationName, context);
+        }
+
+        SettledMessage settled(String outcome, String reason) {
+            return new SettledMessage(messageId, outcome, reason, linkContext.isEmpty() ? null
+                    : new ActiveMQSpanLink(linkContext, ActiveMQTracingUtil.linkAttributes(messageId,
+                    destinationName)));
+        }
+    }
+
+    private ActiveMQSettlementUtil() {
+    }
+
+    /**
+     * Records a message that its session must still settle, in client acknowledge and transacted modes.
+     *
+     * @param session  the session that received the message
+     * @param consumer the consumer that received it, whose redelivery policy decides when it is dead-lettered
+     * @param source   what the message's settlement is counted under
+     * @param message  the received message
+     */
+    public static void trackDelivery(Session session, MessageConsumer consumer, EventSource source,
+                                     Message message) {
+        // Spans report the settlements and metrics count them.
+        if (!ObserveUtils.isObservabilityEnabled()) {
+            return;
+        }
+        try {
+            forgetOnTransportFailure(session);
+            track(session, maxRedeliveries(consumer), source, UnsettledMessage.of(message));
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to track an ActiveMQ delivery", t);
+        }
+    }
+
+    static void track(Session session, int maxRedeliveries, EventSource source, UnsettledMessage message) {
+        DELIVERIES.computeIfAbsent(session, s -> new Deliveries(maxRedeliveries, source)).track(message);
+    }
+
+    // The settlement links to the span that received the message: a pull receive or a listener's handler.
+    static void trackHandler(Session session, String messageId, BSpan handlerSpan) {
+        Deliveries deliveries = DELIVERIES.get(session);
+        if (deliveries != null) {
+            deliveries.link(messageId, handlerSpan.extractContextAsHttpHeaders());
+        }
+    }
+
+    /**
+     * Settles the session's messages on an acknowledge. A JMS acknowledge settles every message the session has
+     * received.
+     *
+     * @param environment the environment of the acknowledge
+     * @param session     the session of the acknowledged message
+     * @param failed      whether the acknowledge failed, which releases the messages for redelivery
+     */
+    public static void settleAcknowledge(Environment environment, Session session, boolean failed) {
+        settle(environment, session,
+                deliveries -> settled(deliveries, failed, ActiveMQObservabilityConstants.REASON_ACK_FAILED));
+    }
+
+    /**
+     * Settles the session's messages on a commit.
+     *
+     * @param environment the environment of the commit
+     * @param session     the committed session
+     * @param failed      whether the commit failed, which releases the messages for redelivery
+     */
+    public static void settleCommit(Environment environment, Session session, boolean failed) {
+        settle(environment, session,
+                deliveries -> settled(deliveries, failed, ActiveMQObservabilityConstants.REASON_COMMIT_FAILED));
+    }
+
+    /**
+     * Settles the session's messages on a rollback: released, or dead-lettered once the redelivery policy's limit is
+     * used.
+     *
+     * @param environment the environment of the rollback
+     * @param session     the rolled back session
+     */
+    public static void settleRollback(Environment environment, Session session) {
+        settle(environment, session, deliveries -> rolledBack(deliveries.settleAll(),
+                deliveries.maxRedeliveries(), null, ActiveMQObservabilityConstants.NONE));
+    }
+
+    /**
+     * Settles the session's messages after a rollback or recover that no call of its own makes, such as the one
+     * after onMessage fails. A message the session doesn't track, as in the auto modes, can be given as the one
+     * that failed.
+     *
+     * @param session       the rolled back session
+     * @param consumer      the session's consumer
+     * @param source        what the settlement is counted under
+     * @param failedMessage the message whose failure caused the rollback, or null
+     * @param failedReason  the outcome reason of that message if it is released
+     * @return the settled messages, in the order they were received; empty when observability is off
+     */
+    public static List<SettledMessage> settleRolledBack(Session session, MessageConsumer consumer, EventSource source,
+                                                        Message failedMessage, String failedReason) {
+        if (!ObserveUtils.isObservabilityEnabled()) {
+            return List.of();
+        }
+        try {
+            Deliveries deliveries = DELIVERIES.get(session);
+            List<SettledMessage> settled = deliveries == null
+                    ? rolledBack(List.of(), maxRedeliveries(consumer), failedMessage, failedReason)
+                    : rolledBack(deliveries.settleAll(), deliveries.maxRedeliveries(), failedMessage, failedReason);
+            ActiveMQMetricsUtil.recordSettled(connectionOf(session), source, settled);
+            return settled;
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to settle a rolled back ActiveMQ session", t);
+            return List.of();
+        }
+    }
+
+    /**
+     * Forgets a session's unsettled messages once something without a span of its own has settled them: closing the
+     * session, or the commit or rollback of a transaction block that used it.
+     *
+     * @param session the session
+     */
+    public static void forgetUnsettled(Session session) {
+        DELIVERIES.remove(session);
+    }
+
+    // The messages a transaction block's commit or rollback settled for one session.
+    static List<SettledMessage> settleBlock(Session session, ActiveMQTransactionTrace.Outcome outcome)
+            throws JMSException {
+        Deliveries deliveries = DELIVERIES.get(session);
+        if (deliveries == null) {
+            return List.of();
+        }
+        List<SettledMessage> settled = settledByBlock(deliveries.settleAll(), deliveries.maxRedeliveries(), outcome);
+        ActiveMQMetricsUtil.recordSettled(connectionOf(session), deliveries.source(), settled);
+        return settled;
+    }
+
+    // The connection a session belongs to, or null for a session that isn't ActiveMQ's.
+    static Connection connectionOf(Session session) {
+        return session instanceof ActiveMQSession activeMQSession ? activeMQSession.getConnection() : null;
+    }
+
+    static List<SettledMessage> settledByBlock(List<UnsettledMessage> unsettled, int maxRedeliveries,
+                                               ActiveMQTransactionTrace.Outcome outcome) throws JMSException {
+        return switch (outcome) {
+            case COMMITTED -> settledAs(unsettled, false, ActiveMQObservabilityConstants.NONE);
+            case COMMIT_FAILED -> settledAs(unsettled, true, ActiveMQObservabilityConstants.REASON_COMMIT_FAILED);
+            case ROLLED_BACK -> rolledBack(unsettled, maxRedeliveries, null, ActiveMQObservabilityConstants.NONE);
+        };
+    }
+
+    private static List<SettledMessage> settled(Deliveries deliveries, boolean failed, String failureReason) {
+        return settledAs(deliveries.settleAll(), failed, failureReason);
+    }
+
+    private static List<SettledMessage> settledAs(List<UnsettledMessage> unsettled, boolean failed,
+                                                  String failureReason) {
+        String outcome = failed ? ActiveMQObservabilityConstants.OUTCOME_RELEASED
+                : ActiveMQObservabilityConstants.OUTCOME_ACCEPTED;
+        String reason = failed ? failureReason : ActiveMQObservabilityConstants.NONE;
+        return unsettled.stream().map(message -> message.settled(outcome, reason)).toList();
+    }
+
+    // All the messages a rollback hands back share its outcome, which the most recent one decides.
+    private static List<SettledMessage> rolledBack(List<UnsettledMessage> unsettled, int maxRedeliveries,
+                                                   Message failedMessage, String failedReason) throws JMSException {
+        List<UnsettledMessage> messages = new ArrayList<>(unsettled);
+        String failedId = null;
+        if (failedMessage != null) {
+            UnsettledMessage failed = UnsettledMessage.of(failedMessage);
+            failedId = failed.messageId();
+            if (messages.stream().noneMatch(message -> Objects.equals(message.messageId(), failed.messageId()))) {
+                messages.add(failed);
+            }
+        }
+        if (messages.isEmpty()) {
+            return List.of();
+        }
+        String outcome = rollbackOutcome(messages.get(messages.size() - 1).redeliveryCounter(), maxRedeliveries);
+        boolean deadLettered = ActiveMQObservabilityConstants.OUTCOME_DEAD_LETTERED.equals(outcome);
+        List<SettledMessage> settled = new ArrayList<>(messages.size());
+        for (UnsettledMessage message : messages) {
+            String reason = deadLettered ? ActiveMQObservabilityConstants.REASON_REDELIVERY_EXHAUSTED
+                    : Objects.equals(message.messageId(), failedId) ? failedReason
+                    : ActiveMQObservabilityConstants.NONE;
+            settled.add(message.settled(outcome, reason));
+        }
+        return settled;
+    }
+
+    // On a rollback ActiveMQ counts one more redelivery of each message, and dead-letters them all when the most
+    // recent one has gone past maximumRedeliveries. -1 means no limit.
+    static String rollbackOutcome(int latestRedeliveryCounter, int maxRedeliveries) {
+        boolean exhausted = maxRedeliveries != RedeliveryPolicy.NO_MAXIMUM_REDELIVERIES
+                && latestRedeliveryCounter >= maxRedeliveries;
+        return exhausted ? ActiveMQObservabilityConstants.OUTCOME_DEAD_LETTERED
+                : ActiveMQObservabilityConstants.OUTCOME_RELEASED;
+    }
+
+    private static void settle(Environment environment, Session session, Settlement settlement) {
+        try {
+            Deliveries deliveries = DELIVERIES.get(session);
+            if (deliveries == null) {
+                // The session tracks nothing: it is in an auto mode, or observability is off.
+                return;
+            }
+            List<SettledMessage> settled = settlement.settle(deliveries);
+            ActiveMQMetricsUtil.recordSettled(connectionOf(session), deliveries.source(), settled);
+            ActiveMQTracingUtil.traceSettled(environment, settled);
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to settle ActiveMQ messages", t);
+        }
+    }
+
+    // How a call settles a session's tracked messages.
+    @FunctionalInterface
+    private interface Settlement {
+        List<SettledMessage> settle(Deliveries deliveries) throws JMSException;
+    }
+
+    // ActiveMQ hands back what a session had in progress when its transport fails (a failover reconnect included),
+    // and the broker redelivers it, so the connection's sessions have nothing left to settle.
+    private static void forgetOnTransportFailure(Session session) {
+        if (session instanceof ActiveMQSession activeMQSession) {
+            ActiveMQConnection connection = activeMQSession.getConnection();
+            if (LISTENED_CONNECTIONS.add(connection)) {
+                connection.addTransportListener(new TransportFailureListener(connection));
+            }
+        }
+    }
+
+    private static void forgetSessionsOf(ActiveMQConnection connection) {
+        DELIVERIES.keySet().removeIf(session -> session instanceof ActiveMQSession activeMQSession
+                && activeMQSession.getConnection() == connection);
+    }
+
+    private static int maxRedeliveries(MessageConsumer consumer) {
+        return consumer instanceof ActiveMQMessageConsumer activeMQConsumer
+                ? activeMQConsumer.getRedeliveryPolicy().getMaximumRedeliveries()
+                : RedeliveryPolicy.NO_MAXIMUM_REDELIVERIES;
+    }
+
+    private static final class TransportFailureListener implements TransportListener {
+
+        private final WeakReference<ActiveMQConnection> connection;
+
+        TransportFailureListener(ActiveMQConnection connection) {
+            this.connection = new WeakReference<>(connection);
+        }
+
+        @Override
+        public void onCommand(Object command) {
+        }
+
+        @Override
+        public void onException(IOException error) {
+            forget();
+        }
+
+        @Override
+        public void transportInterupted() {
+            forget();
+        }
+
+        @Override
+        public void transportResumed() {
+        }
+
+        private void forget() {
+            ActiveMQConnection failed = connection.get();
+            if (failed != null) {
+                forgetSessionsOf(failed);
+            }
+        }
+    }
+
+    /**
+     * The unsettled messages of one session, by message ID in the order they arrived. A JMS acknowledge, commit or
+     * rollback settles all of them, so only the whole list is taken. It is bounded, dropping the oldest, so that a
+     * session that never settles can't grow it without limit.
+     */
+    static final class Deliveries {
+
+        private final Map<String, UnsettledMessage> messages = new LinkedHashMap<>();
+        private final int maxRedeliveries;
+        private final EventSource source;
+
+        Deliveries(int maxRedeliveries, EventSource source) {
+            this.maxRedeliveries = maxRedeliveries;
+            this.source = source;
+        }
+
+        synchronized void track(UnsettledMessage message) {
+            // A message tracked again is the newest, which a rollback's outcome depends on.
+            messages.remove(message.messageId());
+            messages.put(message.messageId(), message);
+            Iterator<String> oldest = messages.keySet().iterator();
+            while (messages.size() > ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES) {
+                oldest.next();
+                oldest.remove();
+            }
+        }
+
+        // Links a tracked message's settlement to another span, keeping its place in the order.
+        synchronized void link(String messageId, Map<String, String> linkContext) {
+            messages.computeIfPresent(messageId, (id, message) -> message.linkedTo(linkContext));
+        }
+
+        synchronized List<UnsettledMessage> settleAll() {
+            List<UnsettledMessage> settled = new ArrayList<>(messages.values());
+            messages.clear();
+            return settled;
+        }
+
+        int maxRedeliveries() {
+            return maxRedeliveries;
+        }
+
+        EventSource source() {
+            return source;
+        }
+
+        synchronized int size() {
+            return messages.size();
+        }
+    }
+}

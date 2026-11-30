@@ -18,8 +18,8 @@
 
 package io.ballerina.lib.activemq.observability;
 
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.SettledMessage;
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.UnsettledMessage;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.UnsettledMessage;
 import io.ballerina.lib.activemq.observability.ActiveMQTransactionTrace.Outcome;
 import jakarta.jms.JMSException;
 import org.testng.annotations.Test;
@@ -56,23 +56,23 @@ public class ActiveMQTransactionTraceTest {
 
     @Test
     public void aCommittedBlockAcceptsWhatItReceived() throws JMSException {
-        assertEquals(ActiveMQTracingUtil.settledByBlock(RECEIVED, 6, Outcome.COMMITTED), List.of(
+        assertEquals(ActiveMQSettlementUtil.settledByBlock(RECEIVED, 6, Outcome.COMMITTED), List.of(
                 new SettledMessage("ID:1", "accepted", "none"), new SettledMessage("ID:2", "accepted", "none")));
     }
 
     @Test
     public void aFailedCommitReleasesWhatItReceived() throws JMSException {
-        assertEquals(ActiveMQTracingUtil.settledByBlock(RECEIVED, 6, Outcome.COMMIT_FAILED), List.of(
+        assertEquals(ActiveMQSettlementUtil.settledByBlock(RECEIVED, 6, Outcome.COMMIT_FAILED), List.of(
                 new SettledMessage("ID:1", "released", "commit_failed"),
                 new SettledMessage("ID:2", "released", "commit_failed")));
     }
 
     @Test
     public void aRollbackReleasesOrDeadLettersWhatItReceived() throws JMSException {
-        assertEquals(ActiveMQTracingUtil.settledByBlock(RECEIVED, 6, Outcome.ROLLED_BACK), List.of(
+        assertEquals(ActiveMQSettlementUtil.settledByBlock(RECEIVED, 6, Outcome.ROLLED_BACK), List.of(
                 new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
         // The most recent message has used all 5 redeliveries, so ActiveMQ dead-letters the whole batch.
-        assertEquals(ActiveMQTracingUtil.settledByBlock(RECEIVED, 5, Outcome.ROLLED_BACK), List.of(
+        assertEquals(ActiveMQSettlementUtil.settledByBlock(RECEIVED, 5, Outcome.ROLLED_BACK), List.of(
                 new SettledMessage("ID:1", "dead_lettered", "redelivery_exhausted"),
                 new SettledMessage("ID:2", "dead_lettered", "redelivery_exhausted")));
     }

@@ -18,8 +18,11 @@
 
 package io.ballerina.lib.activemq.consumer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
+import io.ballerina.lib.activemq.observability.EventSource;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
 import io.ballerina.lib.activemq.util.MessageMapper;
@@ -63,6 +66,8 @@ public final class Actions {
         final SessionTransactionContext transactionContext;
         // Auto and dups-ok sessions acknowledge a message as it is received.
         final boolean autoAcknowledge;
+        // What the consumer's events are counted under.
+        final EventSource eventSource;
         volatile boolean closed = false;
 
         ConsumerState(Connection connection, Session session, MessageConsumer consumer, Destination destination,
@@ -71,6 +76,7 @@ public final class Actions {
             this.session = session;
             this.consumer = consumer;
             this.destination = destination;
+            this.eventSource = EventSource.client(destination);
             this.autoAcknowledge = sessionMode == Session.AUTO_ACKNOWLEDGE
                     || sessionMode == Session.DUPS_OK_ACKNOWLEDGE;
             this.transactionContext = sessionMode == Session.SESSION_TRANSACTED
@@ -153,7 +159,7 @@ public final class Actions {
                 jmsMsg = blockingReceive.run(state);
                 // Under the lock, so that an acknowledge or commit can't settle the message before it is tracked.
                 if (jmsMsg != null && !state.autoAcknowledge) {
-                    ActiveMQTracingUtil.trackDelivery(state.session, state.consumer, jmsMsg);
+                    ActiveMQSettlementUtil.trackDelivery(state.session, state.consumer, state.eventSource, jmsMsg);
                 }
             }
             // Before binding: a message that can't be bound has still been taken from the broker.
@@ -162,6 +168,7 @@ public final class Actions {
             if (jmsMsg == null) {
                 return null;
             }
+            ActiveMQMetricsUtil.recordReceived(state.connection, state.eventSource, jmsMsg, state.autoAcknowledge);
             BMap<BString, Object> bMsg = MessageMapper.toBallerinaMessage(jmsMsg, bTypedesc);
             bMsg.addNativeData(NATIVE_STATE, state);
             return bMsg;
@@ -224,12 +231,12 @@ public final class Actions {
             jmsMsg.acknowledge();
         } catch (JMSException e) {
             if (session != null) {
-                ActiveMQTracingUtil.traceAcknowledge(environment, session, true);
+                ActiveMQSettlementUtil.settleAcknowledge(environment, session, true);
             }
             return createError(ACTIVEMQ_ERROR, "Failed to acknowledge message: " + e.getMessage(), e);
         }
         if (session != null) {
-            ActiveMQTracingUtil.traceAcknowledge(environment, session, false);
+            ActiveMQSettlementUtil.settleAcknowledge(environment, session, false);
         }
         return null;
     }
@@ -237,7 +244,7 @@ public final class Actions {
     public static Object commit(Environment environment, BObject bConsumer) {
         traceCall(environment, bConsumer);
         Object result = settleExplicitly(bConsumer, "commit", "commit", SessionTransactionContext::commitSession,
-                failed -> ActiveMQTracingUtil.traceCommit(environment, sessionOf(bConsumer), failed));
+                failed -> ActiveMQSettlementUtil.settleCommit(environment, sessionOf(bConsumer), failed));
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }
@@ -246,7 +253,7 @@ public final class Actions {
         traceCall(environment, bConsumer);
         Object result = settleExplicitly(bConsumer, "rollback", "roll back",
                 SessionTransactionContext::rollbackSession,
-                failed -> ActiveMQTracingUtil.traceRollback(environment, sessionOf(bConsumer)));
+                failed -> ActiveMQSettlementUtil.settleRollback(environment, sessionOf(bConsumer)));
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }
@@ -259,7 +266,7 @@ public final class Actions {
         }
         Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "consumer");
-        ActiveMQTracingUtil.forgetUnsettled(state.session);
+        ActiveMQSettlementUtil.forgetUnsettled(state.session);
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }

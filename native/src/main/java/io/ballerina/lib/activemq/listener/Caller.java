@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
@@ -63,7 +64,7 @@ public class Caller {
         traceCall(environment, caller);
         Object result = settleExplicitly(caller, "commit", "Error while committing the transaction: ",
                 SessionTransactionContext::commitSession,
-                failed -> ActiveMQTracingUtil.traceCommit(environment, sessionOf(caller), failed));
+                failed -> ActiveMQSettlementUtil.settleCommit(environment, sessionOf(caller), failed));
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }
@@ -79,7 +80,7 @@ public class Caller {
         traceCall(environment, caller);
         Object result = settleExplicitly(caller, "roll back", "Error while rolling back the transaction: ",
                 SessionTransactionContext::rollbackSession,
-                failed -> ActiveMQTracingUtil.traceRollback(environment, sessionOf(caller)));
+                failed -> ActiveMQSettlementUtil.settleRollback(environment, sessionOf(caller)));
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }
@@ -120,10 +121,10 @@ public class Caller {
             Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
             if (Objects.nonNull(nativeMessage)) {
                 ((Message) nativeMessage).acknowledge();
-                ActiveMQTracingUtil.traceAcknowledge(environment, sessionOf(caller), false);
+                ActiveMQSettlementUtil.settleAcknowledge(environment, sessionOf(caller), false);
             }
         } catch (JMSException exception) {
-            ActiveMQTracingUtil.traceAcknowledge(environment, sessionOf(caller), true);
+            ActiveMQSettlementUtil.settleAcknowledge(environment, sessionOf(caller), true);
             return createError(ACTIVEMQ_ERROR,
                     String.format("Error occurred while sending acknowledgement for the message: %s",
                             exception.getMessage()), exception);
