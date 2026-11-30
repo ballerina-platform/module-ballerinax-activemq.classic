@@ -9,6 +9,9 @@ icon = "icon.png"
 license = ["Apache-2.0"]
 distribution = "2201.12.10"
 
+[build-options]
+observabilityIncluded = true
+
 [platform.java21]
 graalvmCompatible = true
 
