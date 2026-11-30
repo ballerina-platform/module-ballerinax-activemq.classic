@@ -55,6 +55,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_CONNECTION;
 import static io.ballerina.lib.activemq.listener.Caller.NATIVE_DESTINATION_NAME;
@@ -72,6 +74,8 @@ import static io.ballerina.lib.activemq.util.ModuleUtils.getModule;
 /** Dispatches JMS messages to the service; onMessage runs on the calling thread (ActiveMQ ties redelivery to it). */
 public class MessageDispatcher {
     private static final PrintStream ERR_OUT = System.err;
+    // The onMessage strand properties of each delivery thread; see deliveryProperties.
+    private static final ThreadLocal<Map<String, Object>> DELIVERY_PROPERTIES = ThreadLocal.withInitial(HashMap::new);
 
     private final Runtime ballerinaRuntime;
     private final Service nativeService;
@@ -128,9 +132,8 @@ public class MessageDispatcher {
         }
         try {
             boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
-            StrandMetadata metadata = new StrandMetadata(isConcurrentSafe,
-                    observedProperties(ON_MESSAGE_METHOD, message, List.of()));
-            Object[] params = getOnMessageParams(message);
+            Object[] params = createOnMessageParams(message);
+            StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, deliveryProperties(message));
             Gauge inflight = null;
             if (autoAcknowledge) {
                 // Bound, so the session acknowledges it however the handler ends; until then it is in flight.
@@ -161,6 +164,59 @@ public class MessageDispatcher {
                             : ActiveMQObservabilityConstants.NONE) : List.of();
             onError(e, observedProperties(ON_ERROR_METHOD, message, settled));
             throw new ActiveMQMessageProcessingException(e);
+        }
+    }
+
+    /**
+     * The strand properties of an onMessage call. onMessage runs on the delivery thread, because ActiveMQ holds the
+     * consumer's lock there until it returns, and a Caller's settlement from another thread would wait on it for
+     * ever. The runtime runs a call on the strand its thread already has, and that strand keeps the properties map
+     * it was created with. So each delivery thread passes the same map, and each delivery puts its observer context
+     * into it: the strand the thread's first onMessage created then sees the context of the message being handled.
+     */
+    private Map<String, Object> deliveryProperties(Message message) {
+        Map<String, Object> properties = DELIVERY_PROPERTIES.get();
+        Map<String, Object> observed = observedProperties(ON_MESSAGE_METHOD, message, List.of());
+        if (observed == null) {
+            properties.remove(ObservabilityConstants.KEY_OBSERVER_CONTEXT);
+        } else {
+            properties.putAll(observed);
+        }
+        return properties;
+    }
+
+    /**
+     * Creates the onMessage arguments on another thread, so that onMessage is the first Ballerina call on the
+     * delivery thread: building the message record runs its default values, which would give the delivery thread a
+     * strand without the properties of {@link #deliveryProperties}. The delivery thread waits, so the message isn't
+     * read by two threads at once.
+     */
+    private Object[] createOnMessageParams(Message message) throws JMSException {
+        CompletableFuture<Object[]> created = new CompletableFuture<>();
+        Thread.startVirtualThread(() -> {
+            try {
+                created.complete(getOnMessageParams(message));
+            } catch (Throwable t) {
+                created.completeExceptionally(t);
+            }
+        });
+        try {
+            return created.join();
+        } catch (CompletionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof JMSException jmsException) {
+                throw jmsException;
+            }
+            if (cause instanceof ActiveMQDatabindingException bindingException) {
+                throw bindingException;
+            }
+            if (cause instanceof BError bError) {
+                throw bError;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException("Failed to create the onMessage arguments", cause);
         }
     }
 
