@@ -306,6 +306,54 @@ Here, the broker prefetches up to 100 messages for this consumer, and a message 
 back is redelivered up to 3 times, waiting 2 seconds before the first retry. Both configurations
 are also accepted by `MessageProducer` and `Listener`.
 
+### 11. Observability
+
+The connector reports traces and metrics in the form of the Ballerina standard for event
+integrations. Enable observability in `Ballerina.toml`:
+
+```toml
+[build-options]
+observabilityIncluded = true
+```
+
+Then turn on tracing and metrics in `Config.toml`, and import the providers you report to (for
+example, `import ballerinax/jaeger as _;` and `import ballerinax/prometheus as _;`):
+
+```toml
+[ballerina.observe]
+tracingEnabled = true
+tracingProvider = "jaeger"
+metricsEnabled = true
+metricsReporter = "prometheus"
+```
+
+**Traces**
+
+- Every producer, consumer and `Caller` call has a span, and so does each `onMessage` and
+  `onError` run. Spans carry the standard tags, such as `event.stage`, `event.outcome`,
+  `destination.name` and `server.address`.
+- `send` writes the trace context into the `traceparent` and `tracestate` message properties.
+  The handler span of a `Listener` service that receives the message becomes its child.
+- A `transaction` block that sends or settles messages gets a `Transaction:commit` or
+  `Transaction:rollback` span.
+- Receive, settlement and transaction spans link to the spans that sent their messages. Span
+  links need Ballerina 2201.14.2 or later. On earlier versions they're left out, and everything
+  else is reported.
+
+**Metrics**
+
+| Metric | What it reports |
+|---|---|
+| `event_total` | Messages that were published, received or settled, by `event.stage` and `event.outcome` |
+| `event_bytes_transferred_total` | Payload bytes sent and received |
+| `event_inprogress` | Messages handed to the application and not yet settled (`inprogress.kind="inflight"`), and messages a `MessageConsumer` has prefetched but `receive` hasn't returned yet (`inprogress.kind="buffered"`) |
+| `event_links_active` | Connections and subscriptions to the broker that are up, by `link.kind` |
+| `event_databinding_duration_seconds` | Time to bind a payload to the type a `Listener` service's `onMessage` asks for |
+| `event_internal_operation_duration_seconds` | Time a `failover:` connection takes to reconnect |
+
+Metrics are tagged with the destination in a low-cardinality form, so message IDs and other
+per-message values never become metric labels.
+
 ### Broker containers (for local development)
 
 | Container | Port | Purpose |
