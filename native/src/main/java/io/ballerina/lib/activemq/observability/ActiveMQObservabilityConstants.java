@@ -41,6 +41,8 @@ public final class ActiveMQObservabilityConstants {
     static final String TAG_DESTINATION_KIND = "destination.kind";
     static final String TAG_DESTINATION_NAME = "destination.name";
     static final String TAG_CONSUMER_GROUP = "consumer.group";
+    // ActiveMQ has no partitions, so it is always none: every event_* metric carries the standard's keys.
+    static final String TAG_DESTINATION_PARTITION = "destination.partition";
 
     // Classification tags.
     static final String TAG_EVENT_STAGE = "event.stage";
