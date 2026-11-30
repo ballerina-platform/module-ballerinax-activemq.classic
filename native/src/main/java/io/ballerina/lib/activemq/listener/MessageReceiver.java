@@ -120,7 +120,7 @@ public class MessageReceiver implements MessageListener {
             try {
                 this.consumer.close();
                 this.session.close();
-                ActiveMQSettlementUtil.forgetUnsettled(this.session);
+                ActiveMQSettlementUtil.releaseUnsettled(this.session);
             } catch (JMSException e) {
                 this.messageDispatcher.onError(e);
             }

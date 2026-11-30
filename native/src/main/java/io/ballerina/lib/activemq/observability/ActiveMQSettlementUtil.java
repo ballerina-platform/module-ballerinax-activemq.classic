@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.metrics.Gauge;
@@ -54,7 +55,8 @@ import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.
 /**
  * Tracks the messages a session has received but not settled, in client acknowledge and transacted modes, and
  * settles them: on the acknowledge, commit or rollback that settles them, on a transaction block's commit or
- * rollback, or after a delivery fails. Settlements are counted by {@link ActiveMQMetricsUtil} and reported on spans
+ * rollback, or after a delivery fails. What is still unsettled when the session closes or its connection fails is
+ * released. Settlements are counted by {@link ActiveMQMetricsUtil} and reported on spans
  * by {@link ActiveMQTracingUtil}.
  *
  * @since 0.1.0
@@ -138,8 +140,16 @@ public final class ActiveMQSettlementUtil {
     }
 
     static void track(Session session, int maxRedeliveries, EventSource source, UnsettledMessage message) {
-        DELIVERIES.computeIfAbsent(session, s -> new Deliveries(maxRedeliveries, source,
-                ActiveMQMetricsUtil.inflightGauge(connectionOf(session), source))).track(message);
+        Deliveries deliveries;
+        synchronized (DELIVERIES) {
+            // A message a closed session received isn't tracked: the session's close released what it had.
+            if (session instanceof ActiveMQSession activeMQSession && activeMQSession.isClosed()) {
+                return;
+            }
+            deliveries = DELIVERIES.computeIfAbsent(session, s -> Deliveries.of(maxRedeliveries, source,
+                    ActiveMQObservabilityUtil.serverEndpoint(connectionOf(session))));
+        }
+        deliveries.track(message);
     }
 
     // The settlement links to the span that received the message: a pull receive or a listener's handler.
@@ -218,20 +228,37 @@ public final class ActiveMQSettlementUtil {
     }
 
     /**
-     * Forgets a session's unsettled messages once something without a span of its own has settled them: closing the
-     * session, or the commit or rollback of a transaction block that used it.
+     * Releases a closed session's unsettled messages: the broker delivers them again.
+     *
+     * @param session the closed session
+     * @return the released messages, in the order they were received
+     */
+    public static List<SettledMessage> releaseUnsettled(Session session) {
+        return release(DELIVERIES.remove(session));
+    }
+
+    /**
+     * Forgets a session's unsettled messages without counting them, for messages the session hands back with a
+     * rollback that no observed call makes.
      *
      * @param session the session
      */
     public static void forgetUnsettled(Session session) {
-        forgetTracked(DELIVERIES.remove(session));
+        Deliveries deliveries = DELIVERIES.remove(session);
+        if (deliveries != null) {
+            deliveries.close();
+        }
     }
 
-    // Untracked messages are no longer in flight as far as the connector can tell.
-    private static void forgetTracked(Deliveries deliveries) {
-        if (deliveries != null) {
-            deliveries.settleAll();
+    // Counted under the broker the messages were tracked on: after a transport failure the connection may report
+    // none.
+    private static List<SettledMessage> release(Deliveries deliveries) {
+        if (deliveries == null) {
+            return List.of();
         }
+        List<SettledMessage> released = settledAs(deliveries.close(), true, ActiveMQObservabilityConstants.NONE);
+        ActiveMQMetricsUtil.recordSettled(deliveries.endpoint(), deliveries.source(), released);
+        return released;
     }
 
     // The messages a transaction block's commit or rollback settled for one session.
@@ -330,7 +357,7 @@ public final class ActiveMQSettlementUtil {
     }
 
     // ActiveMQ hands back what a session had in progress when its transport fails (a failover reconnect included),
-    // and the broker redelivers it, so the connection's sessions have nothing left to settle.
+    // and the broker redelivers it, so the connection's sessions release what they tracked.
     private static void forgetOnTransportFailure(Session session) {
         if (session instanceof ActiveMQSession activeMQSession) {
             ActiveMQConnection connection = activeMQSession.getConnection();
@@ -340,17 +367,19 @@ public final class ActiveMQSettlementUtil {
         }
     }
 
-    private static void forgetSessionsOf(ActiveMQConnection connection) {
+    private static void releaseSessionsOf(ActiveMQConnection connection) {
+        List<Deliveries> released = new ArrayList<>();
         synchronized (DELIVERIES) {
             DELIVERIES.entrySet().removeIf(entry -> {
                 boolean onConnection = entry.getKey() instanceof ActiveMQSession activeMQSession
                         && activeMQSession.getConnection() == connection;
                 if (onConnection) {
-                    forgetTracked(entry.getValue());
+                    released.add(entry.getValue());
                 }
                 return onConnection;
             });
         }
+        released.forEach(ActiveMQSettlementUtil::release);
     }
 
     private static int maxRedeliveries(MessageConsumer consumer) {
@@ -373,22 +402,22 @@ public final class ActiveMQSettlementUtil {
 
         @Override
         public void onException(IOException error) {
-            forget();
+            release();
         }
 
         @Override
         public void transportInterupted() {
-            forget();
+            release();
         }
 
         @Override
         public void transportResumed() {
         }
 
-        private void forget() {
+        private void release() {
             ActiveMQConnection failed = connection.get();
             if (failed != null) {
-                forgetSessionsOf(failed);
+                releaseSessionsOf(failed);
             }
         }
     }
@@ -396,23 +425,35 @@ public final class ActiveMQSettlementUtil {
     /**
      * The unsettled messages of one session, by message ID in the order they arrived. A JMS acknowledge, commit or
      * rollback settles all of them, so only the whole list is taken. It is bounded, dropping the oldest, so that a
-     * session that never settles can't grow it without limit.
+     * session that never settles can't grow it without limit. Once closed, it tracks nothing more.
      */
     static final class Deliveries {
 
         private final Map<String, UnsettledMessage> messages = new LinkedHashMap<>();
         private final int maxRedeliveries;
         private final EventSource source;
-        // event_inprogress{inflight}, which always holds the number of messages tracked here; null without metrics.
+        // The broker the messages are counted under, and its event_inprogress{inflight} series, which always holds
+        // the number of messages tracked here; null without metrics.
+        private final ServerEndpoint endpoint;
         private final Gauge inflight;
+        private boolean closed = false;
 
-        Deliveries(int maxRedeliveries, EventSource source, Gauge inflight) {
+        Deliveries(int maxRedeliveries, EventSource source, ServerEndpoint endpoint, Gauge inflight) {
             this.maxRedeliveries = maxRedeliveries;
             this.source = source;
+            this.endpoint = endpoint;
             this.inflight = inflight;
         }
 
+        static Deliveries of(int maxRedeliveries, EventSource source, ServerEndpoint endpoint) {
+            return new Deliveries(maxRedeliveries, source, endpoint,
+                    ActiveMQMetricsUtil.inflightGauge(endpoint, source));
+        }
+
         synchronized void track(UnsettledMessage message) {
+            if (closed) {
+                return;
+            }
             // A message tracked again is the newest, which a rollback's outcome depends on.
             boolean tracked = messages.remove(message.messageId()) != null;
             messages.put(message.messageId(), message);
@@ -438,6 +479,13 @@ public final class ActiveMQSettlementUtil {
             return settled;
         }
 
+        // Settles everything and stops tracking, so that a message tracked while its session closes isn't left in
+        // flight.
+        synchronized List<UnsettledMessage> close() {
+            closed = true;
+            return settleAll();
+        }
+
         private void adjustInflight(int delta) {
             if (inflight == null || delta == 0) {
                 return;
@@ -455,6 +503,10 @@ public final class ActiveMQSettlementUtil {
 
         EventSource source() {
             return source;
+        }
+
+        ServerEndpoint endpoint() {
+            return endpoint;
         }
 
         synchronized int size() {

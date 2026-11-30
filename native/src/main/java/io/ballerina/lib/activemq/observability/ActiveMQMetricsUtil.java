@@ -143,6 +143,13 @@ public final class ActiveMQMetricsUtil {
     // Counts each settled message once, with its outcome and reason. A failed acknowledge or commit returns a
     // classic:Error.
     static void recordSettled(Connection connection, EventSource source, List<SettledMessage> settled) {
+        if (ObserveUtils.isMetricsEnabled() && !settled.isEmpty()) {
+            recordSettled(ActiveMQObservabilityUtil.serverEndpoint(connection), source, settled);
+        }
+    }
+
+    // Counted under the given broker, for messages released once the connection may no longer report it.
+    static void recordSettled(ServerEndpoint endpoint, EventSource source, List<SettledMessage> settled) {
         if (!ObserveUtils.isMetricsEnabled() || settled.isEmpty()) {
             return;
         }
@@ -151,7 +158,7 @@ public final class ActiveMQMetricsUtil {
                 String errorType = ActiveMQObservabilityConstants.REASON_ACK_FAILED.equals(message.reason())
                         || ActiveMQObservabilityConstants.REASON_COMMIT_FAILED.equals(message.reason())
                         ? ActiveMQObservabilityConstants.ERROR_TYPE_ERROR : ActiveMQObservabilityConstants.NONE;
-                countEvent(connection, source, ActiveMQObservabilityConstants.STAGE_SETTLED, message.outcome(),
+                countEvent(endpoint, source, ActiveMQObservabilityConstants.STAGE_SETTLED, message.outcome(),
                         message.reason(), errorType, 1);
             }
         } catch (Throwable t) {
@@ -162,9 +169,17 @@ public final class ActiveMQMetricsUtil {
     private static void countEvent(Connection connection, EventSource source, String stage, String outcome,
                                    String reason, String errorType, long count) {
         if (count > 0) {
+            countEvent(ActiveMQObservabilityUtil.serverEndpoint(connection), source, stage, outcome, reason,
+                    errorType, count);
+        }
+    }
+
+    private static void countEvent(ServerEndpoint endpoint, EventSource source, String stage, String outcome,
+                                   String reason, String errorType, long count) {
+        if (count > 0) {
             increment(ActiveMQObservabilityConstants.METRIC_EVENT_TOTAL,
                     ActiveMQObservabilityConstants.METRIC_EVENT_TOTAL_DESCRIPTION,
-                    eventTotalTags(connection, source, stage, outcome, reason, errorType), count);
+                    eventTags(endpoint, source, stage, outcome, reason, errorType), count);
         }
     }
 
@@ -211,9 +226,9 @@ public final class ActiveMQMetricsUtil {
     }
 
     // The in-flight gauge of a session's unsettled messages, or null when metrics are off.
-    static Gauge inflightGauge(Connection connection, EventSource source) {
-        return ObserveUtils.isMetricsEnabled() ? inprogressGauge(ActiveMQObservabilityUtil.serverEndpoint(connection),
-                source, ActiveMQObservabilityConstants.INPROGRESS_INFLIGHT) : null;
+    static Gauge inflightGauge(ServerEndpoint endpoint, EventSource source) {
+        return ObserveUtils.isMetricsEnabled()
+                ? inprogressGauge(endpoint, source, ActiveMQObservabilityConstants.INPROGRESS_INFLIGHT) : null;
     }
 
     // event_inprogress for one kind; shared by every consumer or service with the same tags, as the runtime's own
@@ -293,7 +308,13 @@ public final class ActiveMQMetricsUtil {
 
     static Map<String, String> eventTotalTags(Connection connection, EventSource source, String stage, String outcome,
                                               String reason, String errorType) {
-        Map<String, String> tags = baseTags(connection, source);
+        return eventTags(ActiveMQObservabilityUtil.serverEndpoint(connection), source, stage, outcome, reason,
+                errorType);
+    }
+
+    private static Map<String, String> eventTags(ServerEndpoint endpoint, EventSource source, String stage,
+                                                 String outcome, String reason, String errorType) {
+        Map<String, String> tags = baseTags(endpoint, source);
         tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE, errorType);
         tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, stage);
         tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, outcome);
