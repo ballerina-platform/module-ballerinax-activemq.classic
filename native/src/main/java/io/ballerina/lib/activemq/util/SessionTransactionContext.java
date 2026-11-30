@@ -258,7 +258,7 @@ public final class SessionTransactionContext {
         rollbackOnly = false;
         if (failedAfterSettling) {
             // finishTrace settled what the block received; what the session received since is handed back here.
-            ActiveMQSettlementUtil.forgetUnsettled(session);
+            ActiveMQSettlementUtil.settleSessionRollback(session);
             try {
                 rollbackSession();
             } catch (JMSException e) {
