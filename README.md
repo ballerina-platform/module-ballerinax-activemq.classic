@@ -336,9 +336,10 @@ metricsReporter = "prometheus"
   The handler span of a `Listener` service that receives the message becomes its child.
 - A `transaction` block that sends or settles messages gets a `Transaction:commit` or
   `Transaction:rollback` span.
-- Receive, settlement and transaction spans link to the spans that sent their messages. Span
-  links need Ballerina 2201.14.2 or later. On earlier versions they're left out, and everything
-  else is reported.
+- A `receive` span, and a producer's `Transaction:commit` span, link to the `send` spans of their
+  messages. An `acknowledge`, `commit` or `rollback` links to the span that received each message
+  it settles, which links on to the `send`. Span links need Ballerina 2201.14.2 or later. On
+  earlier versions they're left out, and everything else is reported.
 
 **Metrics**
 
