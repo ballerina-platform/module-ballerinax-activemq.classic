@@ -19,6 +19,8 @@
 package io.ballerina.lib.activemq.listener;
 
 import io.ballerina.lib.activemq.LoggingExceptionListener;
+import io.ballerina.lib.activemq.observability.ActiveMQConnectionObserver;
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
 import io.ballerina.lib.activemq.util.ConnectionConfig;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
 import io.ballerina.runtime.api.Environment;
@@ -220,6 +222,7 @@ public final class Listener {
         List<BObject> bServices = getBServices(bListener);
         try {
             connection.start();
+            ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_LISTENER);
             for (BObject bService: bServices) {
                 MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
                 receiver.consume();
@@ -258,6 +261,8 @@ public final class Listener {
                     String.format(
                             "Error occurred while gracefully stopping the Ballerina ActiveMQ listener: %s", errorMsg),
                     e);
+        } finally {
+            ActiveMQConnectionObserver.connectionClosed(nativeConnection);
         }
         return null;
     }
@@ -286,6 +291,8 @@ public final class Listener {
             return createError(ACTIVEMQ_ERROR,
                     String.format("Error occurred while immediately stopping the Ballerina ActiveMQ listener: %s",
                             errorMsg), e);
+        } finally {
+            ActiveMQConnectionObserver.connectionClosed(nativeConnection);
         }
         return null;
     }

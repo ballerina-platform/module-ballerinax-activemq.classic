@@ -20,6 +20,7 @@ package io.ballerina.lib.activemq.observability;
 
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.observability.ObserveUtils;
+import io.ballerina.runtime.observability.metrics.Gauge;
 import io.ballerina.runtime.observability.tracer.BSpan;
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
@@ -137,7 +138,8 @@ public final class ActiveMQSettlementUtil {
     }
 
     static void track(Session session, int maxRedeliveries, EventSource source, UnsettledMessage message) {
-        DELIVERIES.computeIfAbsent(session, s -> new Deliveries(maxRedeliveries, source)).track(message);
+        DELIVERIES.computeIfAbsent(session, s -> new Deliveries(maxRedeliveries, source,
+                ActiveMQMetricsUtil.inflightGauge(connectionOf(session), source))).track(message);
     }
 
     // The settlement links to the span that received the message: a pull receive or a listener's handler.
@@ -222,7 +224,14 @@ public final class ActiveMQSettlementUtil {
      * @param session the session
      */
     public static void forgetUnsettled(Session session) {
-        DELIVERIES.remove(session);
+        forgetTracked(DELIVERIES.remove(session));
+    }
+
+    // Untracked messages are no longer in flight as far as the connector can tell.
+    private static void forgetTracked(Deliveries deliveries) {
+        if (deliveries != null) {
+            deliveries.settleAll();
+        }
     }
 
     // The messages a transaction block's commit or rollback settled for one session.
@@ -332,8 +341,16 @@ public final class ActiveMQSettlementUtil {
     }
 
     private static void forgetSessionsOf(ActiveMQConnection connection) {
-        DELIVERIES.keySet().removeIf(session -> session instanceof ActiveMQSession activeMQSession
-                && activeMQSession.getConnection() == connection);
+        synchronized (DELIVERIES) {
+            DELIVERIES.entrySet().removeIf(entry -> {
+                boolean onConnection = entry.getKey() instanceof ActiveMQSession activeMQSession
+                        && activeMQSession.getConnection() == connection;
+                if (onConnection) {
+                    forgetTracked(entry.getValue());
+                }
+                return onConnection;
+            });
+        }
     }
 
     private static int maxRedeliveries(MessageConsumer consumer) {
@@ -386,21 +403,27 @@ public final class ActiveMQSettlementUtil {
         private final Map<String, UnsettledMessage> messages = new LinkedHashMap<>();
         private final int maxRedeliveries;
         private final EventSource source;
+        // event_inprogress{inflight}, which always holds the number of messages tracked here; null without metrics.
+        private final Gauge inflight;
 
-        Deliveries(int maxRedeliveries, EventSource source) {
+        Deliveries(int maxRedeliveries, EventSource source, Gauge inflight) {
             this.maxRedeliveries = maxRedeliveries;
             this.source = source;
+            this.inflight = inflight;
         }
 
         synchronized void track(UnsettledMessage message) {
             // A message tracked again is the newest, which a rollback's outcome depends on.
-            messages.remove(message.messageId());
+            boolean tracked = messages.remove(message.messageId()) != null;
             messages.put(message.messageId(), message);
+            int added = tracked ? 0 : 1;
             Iterator<String> oldest = messages.keySet().iterator();
             while (messages.size() > ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES) {
                 oldest.next();
                 oldest.remove();
+                added--;
             }
+            adjustInflight(added);
         }
 
         // Links a tracked message's settlement to another span, keeping its place in the order.
@@ -411,7 +434,19 @@ public final class ActiveMQSettlementUtil {
         synchronized List<UnsettledMessage> settleAll() {
             List<UnsettledMessage> settled = new ArrayList<>(messages.values());
             messages.clear();
+            adjustInflight(-settled.size());
             return settled;
+        }
+
+        private void adjustInflight(int delta) {
+            if (inflight == null || delta == 0) {
+                return;
+            }
+            if (delta > 0) {
+                inflight.increment(delta);
+            } else {
+                inflight.decrement(-delta);
+            }
         }
 
         int maxRedeliveries() {

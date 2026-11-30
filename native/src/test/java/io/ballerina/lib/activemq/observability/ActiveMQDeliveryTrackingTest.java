@@ -39,7 +39,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void settlementTakesEveryMessageInArrivalOrder() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 1));
         deliveries.track(unsettled("ID:3", 0));
@@ -51,7 +51,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void trackingIsBoundedByDroppingTheOldest() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
         int limit = ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES;
         for (int i = 0; i < limit + 5; i++) {
             deliveries.track(unsettled("ID:" + i, 0));
@@ -101,7 +101,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void relinkingKeepsTheArrivalOrder() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 0));
         deliveries.link("ID:1", Map.of("traceparent", HANDLER));
@@ -112,7 +112,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void aMessageTrackedAgainIsTheNewest() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null));
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 0));
         deliveries.track(unsettled("ID:1", 1));
