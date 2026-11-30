@@ -273,8 +273,7 @@ public class MessageDispatcher {
                     args[idx++] = getCaller();
                     break;
                 case TypeTags.RECORD_TYPE_TAG:
-                    BMap<BString, Object> bMessage =
-                            MessageMapper.toBallerinaMessage(message, (RecordType) referredType);
+                    BMap<BString, Object> bMessage = bindMessage(message, (RecordType) referredType);
                     if (transactionContext != null) {
                         bMessage.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
                     }
@@ -286,6 +285,19 @@ public class MessageDispatcher {
             }
         }
         return args;
+    }
+
+    // Timed for event_databinding_duration_seconds: it runs before onMessage, so the handler's timing misses it.
+    private BMap<BString, Object> bindMessage(Message message, RecordType recordType) throws JMSException {
+        long start = System.nanoTime();
+        boolean bound = false;
+        try {
+            BMap<BString, Object> bMessage = MessageMapper.toBallerinaMessage(message, recordType);
+            bound = true;
+            return bMessage;
+        } finally {
+            ActiveMQMetricsUtil.recordDataBinding(connection, eventSource, System.nanoTime() - start, !bound);
+        }
     }
 
     /**

@@ -241,6 +241,33 @@ public final class ActiveMQMetricsUtil {
                 ActiveMQObservabilityConstants.METRIC_INPROGRESS_DESCRIPTION, metricTags(tags));
     }
 
+    /**
+     * Times the binding of a received payload to the type the handler asks for, which happens before the handler
+     * runs and so isn't part of its response time.
+     *
+     * @param connection the listener's connection
+     * @param source     the service
+     * @param nanos      how long the binding took
+     * @param failed     whether it failed; the handler then gets a classic:Error through onError
+     */
+    public static void recordDataBinding(Connection connection, EventSource source, long nanos, boolean failed) {
+        if (!ObserveUtils.isMetricsEnabled()) {
+            return;
+        }
+        try {
+            Map<String, String> tags = baseTags(connection, source);
+            tags.put(ActiveMQObservabilityConstants.TAG_HANDLER_NAME, source.handlerName());
+            tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE, failed
+                    ? ActiveMQObservabilityConstants.ERROR_TYPE_ERROR : ActiveMQObservabilityConstants.NONE);
+            DefaultMetricRegistry.getInstance().gauge(new MetricId(
+                    ActiveMQObservabilityConstants.METRIC_DATABINDING_DURATION,
+                    ActiveMQObservabilityConstants.METRIC_DATABINDING_DURATION_DESCRIPTION, metricTags(tags)),
+                    DURATION_STATISTICS).setValue(nanos / 1e9);
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to time an ActiveMQ data binding", t);
+        }
+    }
+
     // A reconnect, timed like the runtime times calls: response_time_seconds uses the same statistic configs.
     static void recordReconnect(ServerEndpoint endpoint, EventSource source, double seconds, String errorType) {
         Map<String, String> tags = baseTags(endpoint, source);
