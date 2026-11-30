@@ -66,9 +66,36 @@ public final class ActiveMQConnectionObserver implements TransportListener {
 
     private ActiveMQConnectionObserver(ActiveMQConnection connection, String type) {
         this.connection = new WeakReference<>(connection);
-        this.connectionSource = new EventSource(type, ActiveMQObservabilityConstants.NONE,
-                ActiveMQObservabilityConstants.NONE, ActiveMQObservabilityConstants.NONE,
-                ActiveMQObservabilityConstants.NONE);
+        this.connectionSource = connectionSource(type);
+    }
+
+    // A connection isn't tied to one destination, so its series has none for the destination tags.
+    private static EventSource connectionSource(String type) {
+        return new EventSource(type, ActiveMQObservabilityConstants.NONE, ActiveMQObservabilityConstants.NONE,
+                ActiveMQObservabilityConstants.NONE, ActiveMQObservabilityConstants.NONE);
+    }
+
+    /**
+     * Shows a new connection's link as down until it starts, so that a connection that never starts, such as one
+     * the broker refuses, reports 0 instead of no series. A failover connection that isn't on a broker yet has no
+     * series to show.
+     *
+     * @param connection the connection, created and not started
+     * @param type       {@code client} or {@code listener}
+     */
+    public static void connectionCreated(Connection connection, String type) {
+        if (!ObserveUtils.isMetricsEnabled()) {
+            return;
+        }
+        try {
+            ServerEndpoint endpoint = ActiveMQObservabilityUtil.serverEndpoint(connection);
+            if (!ServerEndpoint.UNKNOWN.equals(endpoint)) {
+                ActiveMQMetricsUtil.linksGauge(endpoint, connectionSource(type),
+                        ActiveMQObservabilityConstants.LINK_CONNECTION);
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to show an ActiveMQ connection as down", t);
+        }
     }
 
     /**

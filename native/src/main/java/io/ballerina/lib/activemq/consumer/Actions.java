@@ -94,6 +94,7 @@ public final class Actions {
             ActiveMQConnectionFactory factory =
                     ConnectionFactoryUtils.createConnectionFactory(url.getValue(), config.connectionConfig());
             connection = factory.createConnection();
+            ActiveMQConnectionObserver.connectionCreated(connection, ActiveMQObservabilityConstants.TYPE_CLIENT);
             connection.start();
             int sessionMode = getAcknowledgementMode(config.ackMode());
             session = connection.createSession(sessionMode);
