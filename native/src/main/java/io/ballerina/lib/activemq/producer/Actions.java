@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.producer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQConnectionObserver;
 import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
 import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
@@ -87,6 +88,7 @@ public final class Actions {
             ProducerState state = new ProducerState(
                     connection, session, producer, config.transacted(), config.destination());
             bProducer.addNativeData(NATIVE_STATE, state);
+            ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_CLIENT);
         } catch (Exception e) {
             SessionResourceUtils.cleanupOnInitFailure(connection, session);
             return createError(ACTIVEMQ_ERROR, "Failed to initialize producer: " + e.getMessage(), e);
@@ -167,6 +169,7 @@ public final class Actions {
         }
         Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "producer");
+        ActiveMQConnectionObserver.connectionClosed(state.connection);
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }

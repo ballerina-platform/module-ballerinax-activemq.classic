@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.consumer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQConnectionObserver;
 import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
@@ -102,6 +103,9 @@ public final class Actions {
                     : session.createConsumer(destination);
             ConsumerState state = new ConsumerState(connection, session, consumer, destination, sessionMode);
             bConsumer.addNativeData(NATIVE_STATE, state);
+            ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_CLIENT);
+            ActiveMQConnectionObserver.subscriptionStarted(connection, state.eventSource);
+            ActiveMQConnectionObserver.bufferStarted(connection, state.eventSource, consumer);
         } catch (Exception e) {
             SessionResourceUtils.cleanupOnInitFailure(connection, session);
             return createError(ACTIVEMQ_ERROR, "Failed to initialize consumer: " + e.getMessage(), e);
@@ -267,6 +271,7 @@ public final class Actions {
         Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "consumer");
         ActiveMQSettlementUtil.forgetUnsettled(state.session);
+        ActiveMQConnectionObserver.connectionClosed(state.connection);
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }

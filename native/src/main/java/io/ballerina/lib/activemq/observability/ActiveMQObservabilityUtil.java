@@ -189,7 +189,11 @@ public final class ActiveMQObservabilityUtil {
 
     // The low-cardinality tags that go on both spans and the runtime's metrics.
     static Map<String, String> standardTags(Connection connection, String type) {
-        ServerEndpoint endpoint = serverEndpoint(connection);
+        return standardTags(serverEndpoint(connection), type);
+    }
+
+    // With the broker given, for a gauge that must be lowered on the series it was raised on.
+    static Map<String, String> standardTags(ServerEndpoint endpoint, String type) {
         Map<String, String> tags = new HashMap<>();
         tags.put(ActiveMQObservabilityConstants.TAG_MODULE, ActiveMQObservabilityConstants.MODULE_ACTIVEMQ);
         tags.put(ActiveMQObservabilityConstants.TAG_PROTOCOL, ActiveMQObservabilityConstants.PROTOCOL_JMS);

@@ -49,6 +49,9 @@ public final class ActiveMQObservabilityConstants {
     static final String TAG_HANDLER_NAME = "handler.name";
     static final String TAG_EVENT_TYPE = "event.type";
     static final String TAG_EVENT_BACKFILL = "event.backfill";
+    static final String TAG_INPROGRESS_KIND = "inprogress.kind";
+    static final String TAG_LINK_KIND = "link.kind";
+    static final String TAG_OPERATION_TYPE = "operation.type";
 
     // Event-scoped tags: on spans only, never on metrics.
     static final String TAG_EVENT_ID = "event.id";
@@ -82,6 +85,12 @@ public final class ActiveMQObservabilityConstants {
     static final String ERROR_TYPE_OTHER = "_OTHER";
 
     static final String EVENT_TYPE_MESSAGE = "message";
+
+    static final String INPROGRESS_BUFFERED = "buffered";
+    static final String INPROGRESS_INFLIGHT = "inflight";
+    static final String LINK_CONNECTION = "connection";
+    static final String LINK_SUBSCRIPTION = "subscription";
+    static final String OPERATION_RECONNECT = "reconnect";
 
     static final String STAGE_RECEIVED = "received";
     static final String STAGE_PUBLISHED = "published";
@@ -119,6 +128,13 @@ public final class ActiveMQObservabilityConstants {
     static final String METRIC_EVENT_TOTAL_DESCRIPTION = "Events that finished a stage, by stage and outcome";
     static final String METRIC_BYTES_TRANSFERRED = "event_bytes_transferred_total";
     static final String METRIC_BYTES_TRANSFERRED_DESCRIPTION = "Payload bytes moved, by direction";
+    // Its gauges, section 1.3, and the distribution of section 1.2 that ActiveMQ uses.
+    static final String METRIC_INPROGRESS = "event_inprogress";
+    static final String METRIC_INPROGRESS_DESCRIPTION = "Events taken from the broker and not yet finished";
+    static final String METRIC_LINKS_ACTIVE = "event_links_active";
+    static final String METRIC_LINKS_ACTIVE_DESCRIPTION = "Links to the broker that are up";
+    static final String METRIC_OPERATION_DURATION = "event_internal_operation_duration_seconds";
+    static final String METRIC_OPERATION_DURATION_DESCRIPTION = "Time taken by operations the connector runs itself";
 
     static final int MAX_SPAN_LINKS = 128;
     static final int MAX_TRACKED_DELIVERIES = 10000;

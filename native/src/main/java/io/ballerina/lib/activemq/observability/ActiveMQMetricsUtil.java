@@ -18,16 +18,20 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.metrics.DefaultMetricRegistry;
+import io.ballerina.runtime.observability.metrics.Gauge;
 import io.ballerina.runtime.observability.metrics.MetricId;
+import io.ballerina.runtime.observability.metrics.StatisticConfig;
 import io.ballerina.runtime.observability.metrics.Tag;
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
 import jakarta.jms.Message;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +49,14 @@ import java.util.logging.Logger;
 public final class ActiveMQMetricsUtil {
 
     private static final Logger LOGGER = Logger.getLogger(ActiveMQMetricsUtil.class.getName());
+    // The windows the runtime's observer uses for response_time_seconds.
+    private static final StatisticConfig[] DURATION_STATISTICS = {
+            StatisticConfig.builder().expiry(Duration.ofSeconds(10))
+                    .percentiles(StatisticConfig.DEFAULT.getPercentiles()).build(),
+            StatisticConfig.builder().expiry(Duration.ofMinutes(1))
+                    .percentiles(StatisticConfig.DEFAULT.getPercentiles()).build(),
+            StatisticConfig.builder().expiry(Duration.ofMinutes(5))
+                    .percentiles(StatisticConfig.DEFAULT.getPercentiles()).build()};
 
     private ActiveMQMetricsUtil() {
     }
@@ -164,9 +176,88 @@ public final class ActiveMQMetricsUtil {
         }
     }
 
+    /**
+     * Counts a message the listener has given to its handler, in the auto modes, where the session settles it once
+     * the handler ends.
+     *
+     * @param connection the listener's connection
+     * @param source     the service
+     * @return the gauge to lower when the handler ends, or null when metrics are off
+     */
+    public static Gauge handlerStarted(Connection connection, EventSource source) {
+        if (!ObserveUtils.isMetricsEnabled()) {
+            return null;
+        }
+        try {
+            Gauge inflight = inprogressGauge(ActiveMQObservabilityUtil.serverEndpoint(connection), source,
+                    ActiveMQObservabilityConstants.INPROGRESS_INFLIGHT);
+            inflight.increment();
+            return inflight;
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to count an ActiveMQ message in flight", t);
+            return null;
+        }
+    }
+
+    /**
+     * Lowers the in-flight count of a handler that has ended.
+     *
+     * @param inflight the gauge {@link #handlerStarted} returned, or null
+     */
+    public static void handlerFinished(Gauge inflight) {
+        if (inflight != null) {
+            inflight.decrement();
+        }
+    }
+
+    // The in-flight gauge of a session's unsettled messages, or null when metrics are off.
+    static Gauge inflightGauge(Connection connection, EventSource source) {
+        return ObserveUtils.isMetricsEnabled() ? inprogressGauge(ActiveMQObservabilityUtil.serverEndpoint(connection),
+                source, ActiveMQObservabilityConstants.INPROGRESS_INFLIGHT) : null;
+    }
+
+    // event_inprogress for one kind; shared by every consumer or service with the same tags, as the runtime's own
+    // inprogress_requests is, so each raises and lowers it by what it holds.
+    static Gauge inprogressGauge(ServerEndpoint endpoint, EventSource source, String kind) {
+        Map<String, String> tags = baseTags(endpoint, source);
+        tags.put(ActiveMQObservabilityConstants.TAG_INPROGRESS_KIND, kind);
+        return gauge(ActiveMQObservabilityConstants.METRIC_INPROGRESS,
+                ActiveMQObservabilityConstants.METRIC_INPROGRESS_DESCRIPTION, tags);
+    }
+
+    // event_links_active for one kind of link; it counts the links of that kind that are up.
+    static Gauge linksGauge(ServerEndpoint endpoint, EventSource source, String kind) {
+        Map<String, String> tags = baseTags(endpoint, source);
+        tags.put(ActiveMQObservabilityConstants.TAG_LINK_KIND, kind);
+        return gauge(ActiveMQObservabilityConstants.METRIC_LINKS_ACTIVE,
+                ActiveMQObservabilityConstants.METRIC_LINKS_ACTIVE_DESCRIPTION, tags);
+    }
+
+    static MetricId bufferedId(ServerEndpoint endpoint, EventSource source) {
+        Map<String, String> tags = baseTags(endpoint, source);
+        tags.put(ActiveMQObservabilityConstants.TAG_INPROGRESS_KIND,
+                ActiveMQObservabilityConstants.INPROGRESS_BUFFERED);
+        return new MetricId(ActiveMQObservabilityConstants.METRIC_INPROGRESS,
+                ActiveMQObservabilityConstants.METRIC_INPROGRESS_DESCRIPTION, metricTags(tags));
+    }
+
+    // A reconnect, timed like the runtime times calls: response_time_seconds uses the same statistic configs.
+    static void recordReconnect(ServerEndpoint endpoint, EventSource source, double seconds, String errorType) {
+        Map<String, String> tags = baseTags(endpoint, source);
+        tags.put(ActiveMQObservabilityConstants.TAG_OPERATION_TYPE, ActiveMQObservabilityConstants.OPERATION_RECONNECT);
+        tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE, errorType);
+        DefaultMetricRegistry.getInstance().gauge(new MetricId(ActiveMQObservabilityConstants.METRIC_OPERATION_DURATION,
+                ActiveMQObservabilityConstants.METRIC_OPERATION_DURATION_DESCRIPTION, metricTags(tags)),
+                DURATION_STATISTICS).setValue(seconds);
+    }
+
     // The base set of spec 7.6, which every event_* metric carries.
     static Map<String, String> baseTags(Connection connection, EventSource source) {
-        Map<String, String> tags = ActiveMQObservabilityUtil.standardTags(connection, source.type());
+        return baseTags(ActiveMQObservabilityUtil.serverEndpoint(connection), source);
+    }
+
+    static Map<String, String> baseTags(ServerEndpoint endpoint, EventSource source) {
+        Map<String, String> tags = ActiveMQObservabilityUtil.standardTags(endpoint, source.type());
         tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, source.destinationTemplate());
         tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, source.destinationKind());
         tags.put(ActiveMQObservabilityConstants.TAG_CONSUMER_GROUP, source.consumerGroup());
@@ -193,8 +284,17 @@ public final class ActiveMQMetricsUtil {
     }
 
     private static void increment(String name, String description, Map<String, String> tags, long amount) {
+        DefaultMetricRegistry.getInstance().counter(new MetricId(name, description, metricTags(tags)))
+                .increment(amount);
+    }
+
+    private static Gauge gauge(String name, String description, Map<String, String> tags) {
+        return DefaultMetricRegistry.getInstance().gauge(new MetricId(name, description, metricTags(tags)));
+    }
+
+    private static Set<Tag> metricTags(Map<String, String> tags) {
         Set<Tag> metricTags = new HashSet<>();
         tags.forEach((key, value) -> metricTags.add(new Tag(key, value)));
-        DefaultMetricRegistry.getInstance().counter(new MetricId(name, description, metricTags)).increment(amount);
+        return metricTags;
     }
 }

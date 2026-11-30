@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.observability.ActiveMQConnectionObserver;
 import io.ballerina.lib.activemq.observability.ActiveMQDeliveryObserverContext;
 import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
@@ -42,6 +43,7 @@ import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
 import io.ballerina.runtime.observability.ObservabilityConstants;
 import io.ballerina.runtime.observability.ObserveUtils;
+import io.ballerina.runtime.observability.metrics.Gauge;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
@@ -129,12 +131,19 @@ public class MessageDispatcher {
             StrandMetadata metadata = new StrandMetadata(isConcurrentSafe,
                     observedProperties(ON_MESSAGE_METHOD, message, List.of()));
             Object[] params = getOnMessageParams(message);
+            Gauge inflight = null;
             if (autoAcknowledge) {
-                // Bound, so the session acknowledges it however the handler ends.
+                // Bound, so the session acknowledges it however the handler ends; until then it is in flight.
                 ActiveMQMetricsUtil.recordAccepted(connection, eventSource, message);
+                inflight = ActiveMQMetricsUtil.handlerStarted(connection, eventSource);
             }
-            Object result = ballerinaRuntime.callMethod(
-                    nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
+            Object result;
+            try {
+                result = ballerinaRuntime.callMethod(
+                        nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
+            } finally {
+                ActiveMQMetricsUtil.handlerFinished(inflight);
+            }
             if (result instanceof BError bError) {
                 List<SettledMessage> settled = rollbackFailedDelivery()
                         ? settleRolledBack(null, ActiveMQObservabilityConstants.NONE) : List.of();
@@ -169,6 +178,16 @@ public class MessageDispatcher {
                 new ActiveMQDeliveryObserverContext(connection, session, eventSource.withHandler(handlerName),
                         autoAcknowledge, message, settled));
         return properties;
+    }
+
+    /** Counts the service as consuming, for event_links_active. */
+    void subscriptionStarted() {
+        ActiveMQConnectionObserver.subscriptionStarted(connection, eventSource);
+    }
+
+    /** Counts the service as no longer consuming. */
+    void subscriptionStopped() {
+        ActiveMQConnectionObserver.subscriptionStopped(connection, eventSource);
     }
 
     // The messages a rollback or recover of the session released or dead-lettered.
