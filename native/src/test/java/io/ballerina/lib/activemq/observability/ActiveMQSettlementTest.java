@@ -80,6 +80,17 @@ public class ActiveMQSettlementTest {
     }
 
     @Test
+    public void closingASessionReleasesWhatItTracked() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        track(session, 6, "ID:2", 3);
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session), List.of(
+                new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
+        assertTrue(ActiveMQSettlementUtil.releaseUnsettled(session).isEmpty());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+    }
+
+    @Test
     public void forgettingASessionDropsWhatItTracked() throws JMSException {
         Session session = session();
         track(session, 6, "ID:1", 0);

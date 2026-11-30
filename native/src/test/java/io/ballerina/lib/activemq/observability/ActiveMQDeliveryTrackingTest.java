@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.Deliveries;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.UnsettledMessage;
 import jakarta.jms.JMSException;
@@ -39,7 +40,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void settlementTakesEveryMessageInArrivalOrder() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), ServerEndpoint.UNKNOWN, null);
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 1));
         deliveries.track(unsettled("ID:3", 0));
@@ -51,7 +52,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void trackingIsBoundedByDroppingTheOldest() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), ServerEndpoint.UNKNOWN, null);
         int limit = ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES;
         for (int i = 0; i < limit + 5; i++) {
             deliveries.track(unsettled("ID:" + i, 0));
@@ -101,7 +102,7 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void relinkingKeepsTheArrivalOrder() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), ServerEndpoint.UNKNOWN, null);
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 0));
         deliveries.link("ID:1", Map.of("traceparent", HANDLER));
@@ -112,11 +113,21 @@ public class ActiveMQDeliveryTrackingTest {
 
     @Test
     public void aMessageTrackedAgainIsTheNewest() {
-        Deliveries deliveries = new Deliveries(6, EventSource.client(null), null);
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), ServerEndpoint.UNKNOWN, null);
         deliveries.track(unsettled("ID:1", 0));
         deliveries.track(unsettled("ID:2", 0));
         deliveries.track(unsettled("ID:1", 1));
         assertEquals(deliveries.settleAll(), List.of(unsettled("ID:2", 0), unsettled("ID:1", 1)));
+    }
+
+    @Test
+    public void closedDeliveriesTrackNothingMore() {
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), ServerEndpoint.UNKNOWN, null);
+        deliveries.track(unsettled("ID:1", 0));
+        assertEquals(deliveries.close(), List.of(unsettled("ID:1", 0)));
+        // Received while the session closed: the close has already released what the session had.
+        deliveries.track(unsettled("ID:2", 0));
+        assertEquals(deliveries.size(), 0);
     }
 
     @Test

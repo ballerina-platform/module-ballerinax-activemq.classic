@@ -270,7 +270,7 @@ public final class Actions {
         }
         Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "consumer");
-        ActiveMQSettlementUtil.forgetUnsettled(state.session);
+        ActiveMQSettlementUtil.releaseUnsettled(state.session);
         ActiveMQConnectionObserver.connectionClosed(state.connection);
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
