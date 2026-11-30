@@ -91,11 +91,21 @@ public class ActiveMQSettlementTest {
     }
 
     @Test
-    public void forgettingASessionDropsWhatItTracked() throws JMSException {
+    public void aSessionRollbackReleasesWhatItTracked() throws JMSException {
         Session session = session();
         track(session, 6, "ID:1", 0);
-        ActiveMQSettlementUtil.forgetUnsettled(session);
+        track(session, 6, "ID:2", 2);
+        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session), List.of(
+                new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
         assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+    }
+
+    @Test
+    public void aSessionRollbackDeadLettersOnceTheRedeliveriesAreUsed() throws JMSException {
+        Session session = session();
+        track(session, 3, "ID:1", 3);
+        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session),
+                List.of(new SettledMessage("ID:1", "dead_lettered", "redelivery_exhausted")));
     }
 
     @Test

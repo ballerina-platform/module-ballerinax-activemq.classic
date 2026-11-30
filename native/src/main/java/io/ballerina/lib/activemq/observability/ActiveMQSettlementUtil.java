@@ -238,15 +238,26 @@ public final class ActiveMQSettlementUtil {
     }
 
     /**
-     * Forgets a session's unsettled messages without counting them, for messages the session hands back with a
-     * rollback that no observed call makes.
+     * Settles what a session hands back with a rollback that no call or delivery of its own makes, such as the one
+     * after a delivery failed while a transaction block was using the session. It is an ordinary JMS rollback, so
+     * the messages are released, or dead-lettered once the redelivery policy's limit is used.
      *
-     * @param session the session
+     * @param session the session about to be rolled back
+     * @return the settled messages, in the order they were received
      */
-    public static void forgetUnsettled(Session session) {
-        Deliveries deliveries = DELIVERIES.remove(session);
-        if (deliveries != null) {
-            deliveries.close();
+    public static List<SettledMessage> settleSessionRollback(Session session) {
+        try {
+            Deliveries deliveries = DELIVERIES.get(session);
+            if (deliveries == null) {
+                return List.of();
+            }
+            List<SettledMessage> settled = rolledBack(deliveries.settleAll(), deliveries.maxRedeliveries(), null,
+                    ActiveMQObservabilityConstants.NONE);
+            ActiveMQMetricsUtil.recordSettled(deliveries.endpoint(), deliveries.source(), settled);
+            return settled;
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to settle a rolled back ActiveMQ session", t);
+            return List.of();
         }
     }
 
