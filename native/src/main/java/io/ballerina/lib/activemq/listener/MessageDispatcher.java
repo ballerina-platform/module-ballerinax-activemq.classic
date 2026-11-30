@@ -19,10 +19,11 @@
 package io.ballerina.lib.activemq.listener;
 
 import io.ballerina.lib.activemq.observability.ActiveMQDeliveryObserverContext;
+import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
-import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil.SettledMessage;
-import io.ballerina.lib.activemq.observability.ObservedService;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
+import io.ballerina.lib.activemq.observability.EventSource;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
@@ -76,7 +77,9 @@ public class MessageDispatcher {
     private final Session session;
     private final MessageConsumer consumer;
     private final String destinationName;
-    private final ObservedService observedService;
+    // Auto and dups-ok sessions acknowledge a message themselves once onMessage has it.
+    private final boolean autoAcknowledge;
+    private final EventSource eventSource;
     private final SessionTransactionContext transactionContext;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
@@ -99,7 +102,9 @@ public class MessageDispatcher {
         this.consumer = consumer;
         ServiceConfig serviceConfig = nativeService.getServiceConfig();
         this.destinationName = destinationNameOf(serviceConfig);
-        this.observedService = observedServiceOf(serviceConfig, destinationName);
+        this.eventSource = eventSourceOf(serviceConfig, destinationName);
+        String ackMode = serviceConfig.ackMode();
+        this.autoAcknowledge = AUTO_ACKNOWLEDGE_MODE.equals(ackMode) || DUPS_OK_ACKNOWLEDGE_MODE.equals(ackMode);
         this.transactionContext = transacted
                 ? new SessionTransactionContext(session, new Object(), "service's session", true,
                 ActiveMQObservabilityConstants.TYPE_LISTENER) : null;
@@ -115,14 +120,19 @@ public class MessageDispatcher {
      * session is rolled back in both cases.
      */
     public void onMessage(Message message) {
-        if (!observedService.autoAcknowledge()) {
-            ActiveMQTracingUtil.trackDelivery(session, consumer, message);
+        ActiveMQMetricsUtil.recordReceived(connection, eventSource, message, false);
+        if (!autoAcknowledge) {
+            ActiveMQSettlementUtil.trackDelivery(session, consumer, eventSource, message);
         }
         try {
             boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
             StrandMetadata metadata = new StrandMetadata(isConcurrentSafe,
                     observedProperties(ON_MESSAGE_METHOD, message, List.of()));
             Object[] params = getOnMessageParams(message);
+            if (autoAcknowledge) {
+                // Bound, so the session acknowledges it however the handler ends.
+                ActiveMQMetricsUtil.recordAccepted(connection, eventSource, message);
+            }
             Object result = ballerinaRuntime.callMethod(
                     nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
             if (result instanceof BError bError) {
@@ -156,25 +166,23 @@ public class MessageDispatcher {
         }
         Map<String, Object> properties = new HashMap<>();
         properties.put(ObservabilityConstants.KEY_OBSERVER_CONTEXT,
-                new ActiveMQDeliveryObserverContext(connection, session, observedService, handlerName, message,
-                        settled));
+                new ActiveMQDeliveryObserverContext(connection, session, eventSource.withHandler(handlerName),
+                        autoAcknowledge, message, settled));
         return properties;
     }
 
     // The messages a rollback or recover of the session released or dead-lettered.
     private List<SettledMessage> settleRolledBack(Message failedMessage, String failedReason) {
-        return ActiveMQTracingUtil.settleRolledBack(session, consumer, failedMessage, failedReason);
+        return ActiveMQSettlementUtil.settleRolledBack(session, consumer, eventSource, failedMessage, failedReason);
     }
 
-    private static ObservedService observedServiceOf(ServiceConfig serviceConfig, String destinationName) {
+    private static EventSource eventSourceOf(ServiceConfig serviceConfig, String destinationName) {
         TopicConfig topicConfig = serviceConfig instanceof TopicConfig config ? config : null;
         String destinationKind = topicConfig != null ? ActiveMQObservabilityConstants.DESTINATION_KIND_TOPIC
                 : ActiveMQObservabilityConstants.DESTINATION_KIND_QUEUE;
         String subscriberName = topicConfig != null && Listener.DURABLE.equals(topicConfig.consumerType())
                 ? topicConfig.subscriberName() : null;
-        String ackMode = serviceConfig.ackMode();
-        boolean autoAcknowledge = AUTO_ACKNOWLEDGE_MODE.equals(ackMode) || DUPS_OK_ACKNOWLEDGE_MODE.equals(ackMode);
-        return new ObservedService(destinationName, destinationKind, subscriberName, autoAcknowledge);
+        return EventSource.listener(destinationName, destinationKind, subscriberName, ON_MESSAGE_METHOD);
     }
 
     /**

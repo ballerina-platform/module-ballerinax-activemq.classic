@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.producer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
 import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
@@ -98,6 +99,7 @@ public final class Actions {
         ProducerState producerState = (ProducerState) bProducer.getNativeData(NATIVE_STATE);
         // Tagged again once the destination is known, so that a send that fails before then still has every tag.
         traceCall(environment, producerState);
+        SendAttempt attempt = new SendAttempt();
         Object result = execute(bProducer, "send message", state -> {
             // Must run on the calling strand.
             BError transactionError = joinTransactionIfAny(environment, state);
@@ -111,22 +113,33 @@ public final class Actions {
                         "No destination specified for this send call, and no default destination configured");
             }
             Destination dest = MessageMapper.toJmsDestination(state.session, destination);
+            attempt.destination = dest;
             ActiveMQTracingUtil.traceClientCall(environment, state.connection, dest);
             Message jmsMsg = MessageMapper.toJmsMessage(state.session, bMessage);
+            attempt.message = jmsMsg;
             ActiveMQTracingUtil.traceSend(environment, dest, jmsMsg);
             state.producer.send(dest, jmsMsg, MessageMapper.getDeliveryMode(bMessage),
                     MessageMapper.getPriority(bMessage), MessageMapper.getTTL(bMessage));
             ActiveMQTracingUtil.traceSent(environment, jmsMsg);
             if (state.transactionContext != null) {
-                // Published when the block commits, so the commit span links to the send.
-                state.transactionContext.addSpanLinks(environment,
-                        ActiveMQTracingUtil.sendLinks(environment, dest, jmsMsg));
+                // Published when the block commits, which traces and counts it.
+                state.transactionContext.recordSend(environment, dest, jmsMsg);
             }
             return null;
         });
-        ActiveMQTracingUtil.traceSendOutcome(environment, result,
-                producerState != null && producerState.transactionContext != null);
+        boolean transacted = producerState != null && producerState.transactionContext != null;
+        ActiveMQTracingUtil.traceSendOutcome(environment, result, transacted);
+        if (!transacted) {
+            ActiveMQMetricsUtil.recordPublished(producerState == null ? null : producerState.connection,
+                    attempt.destination, attempt.message, result instanceof BError error ? error : null);
+        }
         return result;
+    }
+
+    // What a send got as far as, for counting it: the destination and message, once they are known.
+    private static final class SendAttempt {
+        private Destination destination;
+        private Message message;
     }
 
     /** Joins the caller's transaction. A producer must be transacted inside one, and not transacted outside. */

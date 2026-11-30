@@ -47,7 +47,7 @@
 
     <!-- SettledMessage is immutable: its only non-String field, the ActiveMQSpanLink, holds Map.copyOf copies. -->
     <Match>
-        <Class name="io.ballerina.lib.activemq.observability.ActiveMQTracingUtil$SettledMessage"/>
+        <Class name="io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil$SettledMessage"/>
         <Or>
             <Bug pattern="EI_EXPOSE_REP"/>
             <Bug pattern="EI_EXPOSE_REP2"/>
