@@ -30,9 +30,9 @@ import static org.testng.Assert.assertEquals;
 
 public class ActiveMQMetricsUtilTest {
 
-    // Spec 7.6: the base set, which every event_* metric carries (destination.partition isn't used).
+    // Spec 7.6: the base set, which every event_* metric carries.
     private static final Set<String> BASE_KEYS = Set.of("module", "protocol", "type", "server.address",
-            "server.port", "destination.template", "destination.kind", "consumer.group");
+            "server.port", "destination.template", "destination.kind", "consumer.group", "destination.partition");
 
     @Test
     public void eventTotalHasTheBaseSetAndItsOwnKeys() {
@@ -49,6 +49,7 @@ public class ActiveMQMetricsUtilTest {
         assertEquals(tags.get("handler.name"), "none");
         assertEquals(tags.get("event.type"), "message");
         assertEquals(tags.get("event.backfill"), "none");
+        assertEquals(tags.get("destination.partition"), "none");
         // An unknown connection has no broker address.
         assertEquals(tags.get("server.address"), "none");
     }

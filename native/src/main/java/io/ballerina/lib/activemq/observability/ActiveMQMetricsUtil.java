@@ -303,6 +303,7 @@ public final class ActiveMQMetricsUtil {
         tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, source.destinationTemplate());
         tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, source.destinationKind());
         tags.put(ActiveMQObservabilityConstants.TAG_CONSUMER_GROUP, source.consumerGroup());
+        tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_PARTITION, ActiveMQObservabilityConstants.NONE);
         return tags;
     }
 
