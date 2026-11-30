@@ -133,6 +133,8 @@ public final class ActiveMQObservabilityConstants {
     static final String METRIC_INPROGRESS_DESCRIPTION = "Events taken from the broker and not yet finished";
     static final String METRIC_LINKS_ACTIVE = "event_links_active";
     static final String METRIC_LINKS_ACTIVE_DESCRIPTION = "Links to the broker that are up";
+    static final String METRIC_DATABINDING_DURATION = "event_databinding_duration_seconds";
+    static final String METRIC_DATABINDING_DURATION_DESCRIPTION = "Time to bind a payload to the handler's type";
     static final String METRIC_OPERATION_DURATION = "event_internal_operation_duration_seconds";
     static final String METRIC_OPERATION_DURATION_DESCRIPTION = "Time taken by operations the connector runs itself";
 
