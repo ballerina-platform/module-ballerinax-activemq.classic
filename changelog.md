@@ -23,8 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Listener` handler span is a child of the span that sent the message.
 - Add the standard event-integration tags to producer, consumer, `Caller` and handler spans, and trace the
   commit and rollback of `transaction` blocks.
-- Link receive, settlement and transaction spans to the spans that sent their messages (Ballerina 2201.14.2
-  or later).
+- Link receive spans to the spans that sent their messages, and settlement spans to the spans that received
+  them (Ballerina 2201.14.2 or later).
 
 ### Changed
 - Moved the test-only `TestProducer` native helper out of the released `activemq.classic-native` jar into a
