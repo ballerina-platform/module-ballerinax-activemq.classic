@@ -80,6 +80,7 @@ public final class Actions {
             ActiveMQConnectionFactory factory =
                     ConnectionFactoryUtils.createConnectionFactory(url.getValue(), config.connectionConfig());
             connection = factory.createConnection();
+            ActiveMQConnectionObserver.connectionCreated(connection, ActiveMQObservabilityConstants.TYPE_CLIENT);
             connection.start();
             int sessionMode = config.transacted() ? Session.SESSION_TRANSACTED : Session.AUTO_ACKNOWLEDGE;
             session = connection.createSession(sessionMode);
