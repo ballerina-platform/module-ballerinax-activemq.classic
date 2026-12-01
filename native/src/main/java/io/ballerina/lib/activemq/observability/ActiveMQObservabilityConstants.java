@@ -102,7 +102,9 @@ public final class ActiveMQObservabilityConstants {
     static final String OUTCOME_FAILURE = "failure";
     static final String OUTCOME_ACCEPTED = "accepted";
     static final String OUTCOME_RELEASED = "released";
-    static final String OUTCOME_DEAD_LETTERED = "dead_lettered";
+    // AMQP 1.0's terminal outcome for a message the consumer gave up on: the broker dead-letters it, or drops a
+    // non-persistent one, so the connector reports it as rejected rather than claiming where it went.
+    static final String OUTCOME_REJECTED = "rejected";
 
     public static final String REASON_VALIDATION_FAILED = "validation_failed";
     static final String REASON_ACK_FAILED = "ack_failed";

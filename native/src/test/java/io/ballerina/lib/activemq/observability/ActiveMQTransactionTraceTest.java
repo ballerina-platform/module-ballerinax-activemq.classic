@@ -73,8 +73,8 @@ public class ActiveMQTransactionTraceTest {
                 new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
         // The most recent message has used all 5 redeliveries, so ActiveMQ dead-letters the whole batch.
         assertEquals(ActiveMQSettlementUtil.settledByBlock(RECEIVED, 5, Outcome.ROLLED_BACK), List.of(
-                new SettledMessage("ID:1", "dead_lettered", "redelivery_exhausted"),
-                new SettledMessage("ID:2", "dead_lettered", "redelivery_exhausted")));
+                new SettledMessage("ID:1", "rejected", "redelivery_exhausted"),
+                new SettledMessage("ID:2", "rejected", "redelivery_exhausted")));
     }
 
     @Test
