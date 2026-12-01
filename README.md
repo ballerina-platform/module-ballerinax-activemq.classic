@@ -332,7 +332,7 @@ metricsReporter = "prometheus"
 - Every producer, consumer and `Caller` call has a span, and so does each `onMessage` and
   `onError` run. Spans carry the standard tags, such as `event.stage`, `event.outcome`,
   `destination.name` and `server.address`.
-- `send` writes the trace context into the `traceparent` and `tracestate` message properties.
+- `send` writes the trace context into the `traceparent`, `tracestate` and `baggage` message properties.
   The handler span of a `Listener` service that receives the message becomes its child.
 - A `transaction` block that sends or settles messages gets a `Transaction:commit` or
   `Transaction:rollback` span.

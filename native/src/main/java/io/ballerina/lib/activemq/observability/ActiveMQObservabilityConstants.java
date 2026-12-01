@@ -129,6 +129,7 @@ public final class ActiveMQObservabilityConstants {
     // W3C Trace Context fields, carried as JMS string properties.
     static final String TRACEPARENT = "traceparent";
     static final String TRACESTATE = "tracestate";
+    static final String BAGGAGE = "baggage";
 
     // The counters of the Observability Standard for Event Integrations, section 1.1.
     static final String METRIC_EVENT_TOTAL = "event_total";

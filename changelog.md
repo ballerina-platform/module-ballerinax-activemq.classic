@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added support for Ballerina `transaction` blocks in producers (`transacted: true`), and in consumers and
   `Listener` services (`SESSION_TRANSACTED`).
 - Emit the standard `event_*` metrics of the Ballerina observability standard for event integrations.
-- Propagate the trace context through the `traceparent` and `tracestate` message properties, so that a
+- Propagate the trace context through the `traceparent`, `tracestate` and `baggage` message properties, so that a
   `Listener` handler span is a child of the span that sent the message.
 - Add the standard event-integration tags to producer, consumer, `Caller` and handler spans, and trace the
   commit and rollback of `transaction` blocks.
