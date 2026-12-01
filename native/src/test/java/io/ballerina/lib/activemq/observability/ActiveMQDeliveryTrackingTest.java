@@ -69,9 +69,9 @@ public class ActiveMQDeliveryTrackingTest {
                 // A rollback counts one more redelivery; past maximumRedeliveries the message is dead-lettered.
                 {0, 6, "released"},
                 {5, 6, "released"},
-                {6, 6, "dead_lettered"},
-                {7, 6, "dead_lettered"},
-                {0, 0, "dead_lettered"},
+                {6, 6, "rejected"},
+                {7, 6, "rejected"},
+                {0, 0, "rejected"},
                 // -1 means no limit.
                 {100, -1, "released"},
         };

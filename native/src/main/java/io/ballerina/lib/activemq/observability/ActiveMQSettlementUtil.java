@@ -75,7 +75,7 @@ public final class ActiveMQSettlementUtil {
      * How a message was settled, for the span that settled it and the count of settlements.
      *
      * @param eventId the message ID
-     * @param outcome {@code accepted}, {@code released} or {@code dead_lettered}
+     * @param outcome {@code accepted}, {@code released} or {@code rejected}
      * @param reason  the outcome reason, or {@code none}
      * @param link    the link to the span that received the message, or null
      */
@@ -186,8 +186,8 @@ public final class ActiveMQSettlementUtil {
     }
 
     /**
-     * Settles the session's messages on a rollback: released, or dead-lettered once the redelivery policy's limit is
-     * used.
+     * Settles the session's messages on a rollback: released, or rejected (the broker dead-letters them) once the
+     * redelivery policy's limit is used.
      *
      * @param environment the environment of the rollback
      * @param session     the rolled back session
@@ -240,7 +240,8 @@ public final class ActiveMQSettlementUtil {
     /**
      * Settles what a session hands back with a rollback that no call or delivery of its own makes, such as the one
      * after a delivery failed while a transaction block was using the session. It is an ordinary JMS rollback, so
-     * the messages are released, or dead-lettered once the redelivery policy's limit is used.
+     * the messages are released, or rejected (the broker dead-letters them) once the redelivery policy's limit is
+     * used.
      *
      * @param session the session about to be rolled back
      * @return the settled messages, in the order they were received
@@ -326,10 +327,10 @@ public final class ActiveMQSettlementUtil {
             return List.of();
         }
         String outcome = rollbackOutcome(messages.get(messages.size() - 1).redeliveryCounter(), maxRedeliveries);
-        boolean deadLettered = ActiveMQObservabilityConstants.OUTCOME_DEAD_LETTERED.equals(outcome);
+        boolean exhausted = ActiveMQObservabilityConstants.OUTCOME_REJECTED.equals(outcome);
         List<SettledMessage> settled = new ArrayList<>(messages.size());
         for (UnsettledMessage message : messages) {
-            String reason = deadLettered ? ActiveMQObservabilityConstants.REASON_REDELIVERY_EXHAUSTED
+            String reason = exhausted ? ActiveMQObservabilityConstants.REASON_REDELIVERY_EXHAUSTED
                     : Objects.equals(message.messageId(), failedId) ? failedReason
                     : ActiveMQObservabilityConstants.NONE;
             settled.add(message.settled(outcome, reason));
@@ -342,7 +343,7 @@ public final class ActiveMQSettlementUtil {
     static String rollbackOutcome(int latestRedeliveryCounter, int maxRedeliveries) {
         boolean exhausted = maxRedeliveries != RedeliveryPolicy.NO_MAXIMUM_REDELIVERIES
                 && latestRedeliveryCounter >= maxRedeliveries;
-        return exhausted ? ActiveMQObservabilityConstants.OUTCOME_DEAD_LETTERED
+        return exhausted ? ActiveMQObservabilityConstants.OUTCOME_REJECTED
                 : ActiveMQObservabilityConstants.OUTCOME_RELEASED;
     }
 

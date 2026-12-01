@@ -57,8 +57,8 @@ public class ActiveMQSettlementTest {
         track(session, 5, "ID:1", 4);
         track(session, 5, "ID:2", 5);
         assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLED_BACK), List.of(
-                new SettledMessage("ID:1", "dead_lettered", "redelivery_exhausted"),
-                new SettledMessage("ID:2", "dead_lettered", "redelivery_exhausted")));
+                new SettledMessage("ID:1", "rejected", "redelivery_exhausted"),
+                new SettledMessage("ID:2", "rejected", "redelivery_exhausted")));
     }
 
     @Test
@@ -105,7 +105,7 @@ public class ActiveMQSettlementTest {
         Session session = session();
         track(session, 3, "ID:1", 3);
         assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session),
-                List.of(new SettledMessage("ID:1", "dead_lettered", "redelivery_exhausted")));
+                List.of(new SettledMessage("ID:1", "rejected", "redelivery_exhausted")));
     }
 
     @Test
