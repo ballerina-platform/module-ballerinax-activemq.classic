@@ -20,9 +20,8 @@ package io.ballerina.lib.activemq.observability;
 
 import io.ballerina.runtime.observability.tracer.BSpan;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -34,9 +33,8 @@ import java.util.logging.Logger;
 public final class ActiveMQSpanLink {
 
     private static final Logger LOGGER = Logger.getLogger(ActiveMQSpanLink.class.getName());
-    // Span links need Ballerina 2201.14.2 or later. The connector is built against an earlier runtime, so the method
-    // is looked up once; on earlier runtimes it is missing and links are skipped.
-    private static final MethodHandle ADD_LINK = lookUpAddLink();
+    // BSpan.addLink exists from Ballerina 2201.14.2. On a runtime without it, links are skipped.
+    private static final AtomicBoolean SUPPORTED = new AtomicBoolean(true);
 
     private final Map<String, String> traceContext;
     private final Map<String, String> attributes;
@@ -47,15 +45,17 @@ public final class ActiveMQSpanLink {
     }
 
     static boolean isSupported() {
-        return ADD_LINK != null;
+        return SUPPORTED.get();
     }
 
     void addTo(BSpan span) {
-        if (ADD_LINK == null) {
+        if (!SUPPORTED.get()) {
             return;
         }
         try {
-            ADD_LINK.invoke(span, traceContext, attributes);
+            span.addLink(traceContext, attributes);
+        } catch (NoSuchMethodError e) {
+            SUPPORTED.set(false);
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to link an ActiveMQ span", t);
         }
@@ -71,14 +71,5 @@ public final class ActiveMQSpanLink {
         String[] ids = traceParent.split("-");
         String[] otherIds = otherTraceParent.split("-");
         return ids.length > 2 && otherIds.length > 2 && ids[1].equals(otherIds[1]) && ids[2].equals(otherIds[2]);
-    }
-
-    // Found by name and parameter types, so that a later runtime may change what it returns.
-    private static MethodHandle lookUpAddLink() {
-        try {
-            return MethodHandles.publicLookup().unreflect(BSpan.class.getMethod("addLink", Map.class, Map.class));
-        } catch (NoSuchMethodException | IllegalAccessException e) {
-            return null;
-        }
     }
 }
