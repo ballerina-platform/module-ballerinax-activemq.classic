@@ -75,8 +75,8 @@ spotbugsMain {
         it.excludeFilter = excludeFile
     }
     reports {
-        xml.enabled = false
-        html.enabled = true
+        xml.required = false
+        html.required = true
     }
 }
 

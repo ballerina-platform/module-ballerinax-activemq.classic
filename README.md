@@ -17,8 +17,8 @@ a broker to sending your first message.
 
 | Requirement | Version | Notes |
 |---|---|---|
-| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.x or later | `bal` CLI must be on `PATH` |
-| Java (JDK) | 17 or 21 | Set `JAVA_HOME` |
+| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.14.2 or later | `bal` CLI must be on `PATH` |
+| Java (JDK) | 25 | Set `JAVA_HOME` |
 | [Docker](https://docs.docker.com/get-docker/) | any recent version | Only needed for the local broker |
 
 ### 1. Start an ActiveMQ broker
@@ -429,7 +429,7 @@ for local development.
 
 ### Setting up the prerequisites
 
-1. Download and install Java SE Development Kit (JDK) version 21. You can download it from either of the following sources:
+1. Download and install Java SE Development Kit (JDK) version 25. You can download it from either of the following sources:
 
     * [Oracle JDK](https://www.oracle.com/java/technologies/downloads/)
     * [OpenJDK](https://adoptium.net/)

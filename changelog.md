@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them (Ballerina 2201.14.2 or later).
 
 ### Changed
+- Move to Ballerina Swan Lake Update 14 (2201.14.2) and Java 25.
 - Moved the test-only `TestProducer` native helper out of the released `activemq.classic-native` jar into a
   separate `testOnly`-scoped jar, so test utilities no longer ship in the production artifact.
 
