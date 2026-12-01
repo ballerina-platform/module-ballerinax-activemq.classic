@@ -35,23 +35,21 @@ public class ActiveMQTransactionTraceTest {
             new UnsettledMessage("ID:1", 0, "orders", Map.of()), new UnsettledMessage("ID:2", 5, "orders", Map.of()));
 
     @Test
-    public void committedSendsArePublished() {
-        assertEquals(ActiveMQTransactionTrace.publishTags(true, Outcome.COMMITTED), Map.of(
-                "event.stage", "published", "event.outcome", "success", "event.outcome_reason", "none"));
+    public void aCommittedTransactionIsCommitted() {
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.COMMITTED), Map.of(
+                "event.stage", "settled", "event.outcome", "committed", "event.outcome_reason", "none"));
     }
 
     @Test
-    public void sendsOfAFailedCommitFailToPublish() {
-        assertEquals(ActiveMQTransactionTrace.publishTags(true, Outcome.COMMIT_FAILED).get("event.outcome"),
-                "failure");
-        assertEquals(ActiveMQTransactionTrace.publishTags(true, Outcome.ROLLED_BACK).get("event.outcome"),
-                "failure");
+    public void aRolledBackTransactionIsRolledBack() {
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.ROLLED_BACK), Map.of(
+                "event.stage", "settled", "event.outcome", "rolled_back", "event.outcome_reason", "none"));
     }
 
     @Test
-    public void rolledBackSendsAreNeverPublished() {
-        assertEquals(ActiveMQTransactionTrace.publishTags(false, Outcome.ROLLED_BACK), Map.of(
-                "event.stage", "none", "event.outcome", "none", "event.outcome_reason", "none"));
+    public void aFailedCommitHasNoOutcome() {
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.COMMIT_FAILED), Map.of(
+                "event.stage", "settled", "event.outcome_reason", "none"));
     }
 
     @Test

@@ -177,16 +177,13 @@ public final class ActiveMQTransactionTrace {
         boolean failed = commitRequested && outcome != Outcome.COMMITTED;
         tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
                 ActiveMQObservabilityUtil.errorType(failed ? failure : null));
-        if (!receives) {
-            tags.putAll(publishTags(commitRequested, outcome));
-        }
+        tags.putAll(transactionTags(outcome));
         span.addTags(tags);
         if (receives) {
-            if (!settled.isEmpty()) {
-                ActiveMQTracingUtil.tagSettlement(span, settled);
-                ActiveMQTracingUtil.linkSettled(span, settled,
-                        parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders());
-            }
+            // Each message's own outcome is an event: the span's outcome is the transaction's.
+            settled.forEach(message -> ActiveMQTracingUtil.addSettledEvent(span, message));
+            ActiveMQTracingUtil.linkSettled(span, settled,
+                    parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders());
         } else {
             sendLinks.forEach(link -> link.addTo(span));
         }
@@ -197,15 +194,19 @@ public final class ActiveMQTransactionTrace {
         span.finishSpan();
     }
 
-    // A transacted producer's messages are published when the block commits, and discarded when it rolls back.
-    static Map<String, String> publishTags(boolean commitRequested, Outcome outcome) {
+    // What happened to the transaction, as the RabbitMQ connector reports it: committed or rolled back. A failed
+    // commit has no outcome; the span is marked as failed instead. The messages' own outcomes are counted in
+    // event_total and, for a receiving session, are the span's settled events.
+    static Map<String, String> transactionTags(Outcome outcome) {
         Map<String, String> tags = new HashMap<>();
-        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, commitRequested
-                ? ActiveMQObservabilityConstants.STAGE_PUBLISHED : ActiveMQObservabilityConstants.NONE);
-        String publishOutcome = !commitRequested ? ActiveMQObservabilityConstants.NONE
-                : outcome == Outcome.COMMITTED ? ActiveMQObservabilityConstants.OUTCOME_SUCCESS
-                : ActiveMQObservabilityConstants.OUTCOME_FAILURE;
-        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, publishOutcome);
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.STAGE_SETTLED);
+        if (outcome == Outcome.COMMITTED) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME,
+                    ActiveMQObservabilityConstants.OUTCOME_COMMITTED);
+        } else if (outcome == Outcome.ROLLED_BACK) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME,
+                    ActiveMQObservabilityConstants.OUTCOME_ROLLED_BACK);
+        }
         tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, ActiveMQObservabilityConstants.NONE);
         return tags;
     }
