@@ -58,8 +58,8 @@ This version is built on:
 
 | Component | Version |
 |---|---|
-| Ballerina distribution | 2201.12.10 |
-| Java | 21 |
+| Ballerina distribution | 2201.14.2 |
+| Java | 25 |
 | ActiveMQ client (`activemq-client`) | 6.1.8 |
 | Jakarta Messaging API (`jakarta.jms-api`) | 3.1.0 |
 

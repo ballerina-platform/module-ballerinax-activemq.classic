@@ -140,10 +140,11 @@ public class ActiveMQDeliveryTrackingTest {
     }
 
     @Test
-    public void linksAreSkippedOnRuntimesWithoutAddLink() {
-        // The tests run on the 2201.12 runtime the connector is built against, which has no BSpan.addLink.
-        assertFalse(ActiveMQSpanLink.isSupported());
+    public void linksAreSupportedAndAFailedLinkIsIgnored() {
+        // The tests run on the 2201.14.2 runtime the connector is built against, which has BSpan.addLink.
+        assertTrue(ActiveMQSpanLink.isSupported());
         new ActiveMQSpanLink(Map.of("traceparent", SEND), Map.of()).addTo(null);
+        assertTrue(ActiveMQSpanLink.isSupported());
     }
 
     private static UnsettledMessage unsettled(String messageId, int redeliveryCounter) {
