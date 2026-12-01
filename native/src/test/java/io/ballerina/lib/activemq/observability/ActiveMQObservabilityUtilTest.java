@@ -125,8 +125,9 @@ public class ActiveMQObservabilityUtilTest {
         message.setStringProperty("traceparent", TRACEPARENT);
         message.setStringProperty("tracestate", "vendor=1");
         message.setStringProperty("baggage", "user=1");
+        message.setStringProperty("orderId", "42");
         assertEquals(ActiveMQObservabilityUtil.traceContextOf(message),
-                Map.of("traceparent", TRACEPARENT, "tracestate", "vendor=1"));
+                Map.of("traceparent", TRACEPARENT, "tracestate", "vendor=1", "baggage", "user=1"));
     }
 
     @Test
@@ -137,15 +138,35 @@ public class ActiveMQObservabilityUtilTest {
     }
 
     @Test
-    public void writtenTraceContextReplacesTheUsersProperties() throws JMSException {
+    public void theWholeTraceContextIsWritten() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setStringProperty("orderId", "42");
+        ActiveMQObservabilityUtil.writeTraceContext(message,
+                Map.of("traceparent", TRACEPARENT, "tracestate", "vendor=1", "baggage", "tenant=7"));
+        assertEquals(message.getStringProperty("traceparent"), TRACEPARENT);
+        assertEquals(message.getStringProperty("tracestate"), "vendor=1");
+        assertEquals(message.getStringProperty("baggage"), "tenant=7");
+        assertEquals(message.getStringProperty("orderId"), "42");
+    }
+
+    @Test
+    public void aTraceContextTheUserSetWins() throws JMSException {
         ActiveMQTextMessage message = new ActiveMQTextMessage();
         message.setStringProperty("traceparent", "user value");
-        message.setStringProperty("tracestate", "stale=1");
-        message.setStringProperty("orderId", "42");
-        ActiveMQObservabilityUtil.writeTraceContext(message, Map.of("traceparent", TRACEPARENT));
-        assertEquals(message.getStringProperty("traceparent"), TRACEPARENT);
+        ActiveMQObservabilityUtil.writeTraceContext(message,
+                Map.of("traceparent", TRACEPARENT, "tracestate", "vendor=1"));
+        assertEquals(message.getStringProperty("traceparent"), "user value");
         assertNull(message.getStringProperty("tracestate"));
-        assertEquals(message.getStringProperty("orderId"), "42");
+    }
+
+    @Test
+    public void theUsersOwnBaggageIsKept() throws JMSException {
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setStringProperty("baggage", "user=1");
+        ActiveMQObservabilityUtil.writeTraceContext(message,
+                Map.of("traceparent", TRACEPARENT, "baggage", "runtime=1"));
+        assertEquals(message.getStringProperty("traceparent"), TRACEPARENT);
+        assertEquals(message.getStringProperty("baggage"), "user=1");
     }
 
     @Test
@@ -253,7 +274,8 @@ public class ActiveMQObservabilityUtilTest {
     public void traceContextPropertiesAreRecognised() {
         assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("traceparent"));
         assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("tracestate"));
-        assertFalse(ActiveMQObservabilityUtil.isTraceContextProperty("baggage"));
+        assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("baggage"));
+        assertFalse(ActiveMQObservabilityUtil.isTraceContextProperty("orderId"));
         assertFalse(ActiveMQObservabilityUtil.isTraceContextProperty("Traceparent"));
     }
 }

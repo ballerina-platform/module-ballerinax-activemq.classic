@@ -36,9 +36,7 @@ import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQMapMessage;
 import org.apache.activemq.util.ByteSequence;
-import org.apache.activemq.util.JMSExceptionSupport;
 
-import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,8 +49,9 @@ import java.util.Map;
  */
 public final class ActiveMQObservabilityUtil {
 
+    // The W3C fields the runtime's propagator gives: the span, vendor state, and the application's baggage.
     private static final List<String> TRACE_CONTEXT_FIELDS = List.of(ActiveMQObservabilityConstants.TRACEPARENT,
-            ActiveMQObservabilityConstants.TRACESTATE);
+            ActiveMQObservabilityConstants.TRACESTATE, ActiveMQObservabilityConstants.BAGGAGE);
 
     /**
      * The broker endpoint a connection talks to.
@@ -313,7 +312,7 @@ public final class ActiveMQObservabilityUtil {
      * Whether a message property is a trace context field, which the connector owns.
      *
      * @param name the property name
-     * @return true for {@code traceparent} and {@code tracestate}
+     * @return true for {@code traceparent}, {@code tracestate} and {@code baggage}
      */
     public static boolean isTraceContextProperty(String name) {
         return TRACE_CONTEXT_FIELDS.contains(name);
@@ -334,24 +333,18 @@ public final class ActiveMQObservabilityUtil {
         return traceContext;
     }
 
-    // Replaces the user's trace context properties, if any, so that the message points only at the span that sent it.
+    // A trace context the user set on the message wins, as in the other connectors: a message that already carries a
+    // traceparent is left as it is. Otherwise each field is written unless the user set it, such as their own baggage.
+    // Received messages never pass the sender's trace context on to the application, so this can't forward a stale
+    // one.
     static void writeTraceContext(Message message, Map<String, String> traceContext) throws JMSException {
-        if (traceContext.get(ActiveMQObservabilityConstants.TRACEPARENT) == null) {
+        if (traceContext.get(ActiveMQObservabilityConstants.TRACEPARENT) == null
+                || message.propertyExists(ActiveMQObservabilityConstants.TRACEPARENT)) {
             return;
-        }
-        // JMS can only clear all properties, so a stale tracestate is removed through the ActiveMQ message.
-        if (message instanceof org.apache.activemq.command.Message activeMQMessage) {
-            try {
-                for (String field : TRACE_CONTEXT_FIELDS) {
-                    activeMQMessage.removeProperty(field);
-                }
-            } catch (IOException e) {
-                throw JMSExceptionSupport.create(e);
-            }
         }
         for (String field : TRACE_CONTEXT_FIELDS) {
             String value = traceContext.get(field);
-            if (value != null) {
+            if (value != null && !message.propertyExists(field)) {
                 message.setStringProperty(field, value);
             }
         }
