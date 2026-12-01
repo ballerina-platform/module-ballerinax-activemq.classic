@@ -118,6 +118,9 @@ public final class ActiveMQObservabilityConstants {
     static final String OBJECT_TRANSACTION = "Transaction";
     static final String ACTION_COMMIT = "commit";
     static final String ACTION_ROLLBACK = "rollback";
+    // The outcome of a transaction span: what happened to the transaction, not to each of its messages.
+    static final String OUTCOME_COMMITTED = "committed";
+    static final String OUTCOME_ROLLED_BACK = "rolled_back";
 
     // JMS-defined properties the tags are read from.
     static final String JMSX_GROUP_ID = "JMSXGroupID";
