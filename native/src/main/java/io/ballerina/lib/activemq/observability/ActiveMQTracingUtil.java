@@ -44,8 +44,8 @@ import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.errorType;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.inboundTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.outboundTags;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.runtimeTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.sentTags;
-import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.standardTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.traceContextOf;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.writeTraceContext;
 
@@ -346,8 +346,7 @@ public final class ActiveMQTracingUtil {
 
     private static void setCallTags(ObserverContext observerContext, Connection connection, String type,
                                     String destinationTemplate) {
-        standardTags(connection, type).forEach(observerContext::addTag);
-        observerContext.addTag(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, destinationTemplate);
+        runtimeTags(connection, type, destinationTemplate).forEach(observerContext::addTag);
     }
 
     // Null when observability is off or the call is not observed. A new context is not created: one without a span

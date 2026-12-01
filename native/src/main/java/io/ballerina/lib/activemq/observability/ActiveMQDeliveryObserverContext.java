@@ -35,7 +35,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.inboundTags;
-import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.standardTags;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.runtimeTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.traceContextOf;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_MESSAGE_METHOD;
 
@@ -72,8 +72,7 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
                                            boolean autoAcknowledge, Message message, List<SettledMessage> settled) {
         this.session = new WeakReference<>(session);
         try {
-            standardTags(connection, source.type()).forEach(this::addTag);
-            addTag(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, source.destinationTemplate());
+            runtimeTags(connection, source.type(), source.destinationTemplate()).forEach(this::addTag);
             spanTags.put(ActiveMQObservabilityConstants.TAG_HANDLER_NAME, source.handlerName());
             spanTags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_KIND, source.destinationKind());
             spanTags.put(ActiveMQObservabilityConstants.TAG_CONSUMER_GROUP, source.consumerGroup());

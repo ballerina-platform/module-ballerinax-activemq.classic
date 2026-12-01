@@ -19,6 +19,7 @@
 package io.ballerina.lib.activemq.observability;
 
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
+import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import org.apache.activemq.command.ActiveMQBytesMessage;
 import org.apache.activemq.command.ActiveMQMapMessage;
@@ -31,6 +32,8 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -277,5 +280,18 @@ public class ActiveMQObservabilityUtilTest {
         assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("baggage"));
         assertFalse(ActiveMQObservabilityUtil.isTraceContextProperty("orderId"));
         assertFalse(ActiveMQObservabilityUtil.isTraceContextProperty("Traceparent"));
+    }
+
+    @Test
+    public void runtimeContextsGetTheLocalHost() throws UnknownHostException {
+        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags(null, "client", "orders");
+        assertEquals(tags.get("host"), InetAddress.getLocalHost().getHostName());
+        assertEquals(tags.get("destination.template"), "orders");
+        assertEquals(tags.get("module"), "activemq.classic");
+    }
+
+    @Test
+    public void theLocalHostIsNotAStandardTag() {
+        assertFalse(ActiveMQObservabilityUtil.standardTags((Connection) null, "client").containsKey("host"));
     }
 }
