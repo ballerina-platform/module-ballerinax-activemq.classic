@@ -338,8 +338,7 @@ metricsReporter = "prometheus"
   `Transaction:rollback` span.
 - A `receive` span, and a producer's `Transaction:commit` span, link to the `send` spans of their
   messages. An `acknowledge`, `commit` or `rollback` links to the span that received each message
-  it settles, which links on to the `send`. Span links need Ballerina 2201.14.2 or later. On
-  earlier versions they're left out, and everything else is reported.
+  it settles, which links on to the `send`.
 
 **Metrics**
 
