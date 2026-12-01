@@ -37,6 +37,7 @@ import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQMapMessage;
 import org.apache.activemq.util.ByteSequence;
 
+import java.net.InetAddress;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -200,6 +201,30 @@ public final class ActiveMQObservabilityUtil {
         tags.put(ActiveMQObservabilityConstants.TAG_SERVER_ADDRESS, endpoint.address());
         tags.put(ActiveMQObservabilityConstants.TAG_SERVER_PORT, endpoint.port());
         return tags;
+    }
+
+    // The tags of the runtime's context of a handler or client call: the standard tags, the destination and the
+    // local host. The host goes on these contexts only, never on the event_* metrics.
+    static Map<String, String> runtimeTags(Connection connection, String type, String destinationTemplate) {
+        Map<String, String> tags = standardTags(connection, type);
+        tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, destinationTemplate);
+        if (LocalHost.NAME != null) {
+            tags.put(ActiveMQObservabilityConstants.TAG_HOST, LocalHost.NAME);
+        }
+        return tags;
+    }
+
+    // The local hostname, resolved once, on first use; null when it can't be resolved.
+    private static final class LocalHost {
+        static final String NAME = resolve();
+
+        private static String resolve() {
+            try {
+                return InetAddress.getLocalHost().getHostName();
+            } catch (Exception e) {
+                return null;
+            }
+        }
     }
 
     // The span tags of a message being sent. The provider assigns the ID and timestamp during the send.

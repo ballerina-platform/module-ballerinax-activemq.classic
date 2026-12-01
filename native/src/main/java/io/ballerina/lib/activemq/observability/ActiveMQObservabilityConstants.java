@@ -35,6 +35,8 @@ public final class ActiveMQObservabilityConstants {
     static final String TAG_PROTOCOL = "protocol";
     static final String TAG_TYPE = "type";
     static final String TAG_DIRECTION = "direction";
+    // The local hostname, on the runtime's handler and client call contexts only.
+    static final String TAG_HOST = "host";
 
     // Destination tags.
     static final String TAG_DESTINATION_TEMPLATE = "destination.template";
