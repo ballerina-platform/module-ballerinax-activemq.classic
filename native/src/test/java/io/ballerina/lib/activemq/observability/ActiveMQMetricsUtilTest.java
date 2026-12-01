@@ -18,15 +18,19 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.runtime.observability.metrics.StatisticConfig;
 import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.testng.annotations.Test;
 
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
 
 public class ActiveMQMetricsUtilTest {
 
@@ -81,5 +85,13 @@ public class ActiveMQMetricsUtilTest {
     @Test
     public void aVirtualTopicConsumerQueueCountsUnderItsGroup() {
         assertEquals(EventSource.client(new ActiveMQQueue("Consumer.A.VirtualTopic.orders")).consumerGroup(), "A");
+    }
+
+    @Test
+    public void durationsUseTheStatisticConfigOfEveryEventConnector() {
+        StatisticConfig config = ActiveMQMetricsUtil.DURATION_STATISTIC_CONFIG;
+        assertTrue(Arrays.equals(config.getPercentiles(), new double[]{0.5, 0.75, 0.9, 0.95, 0.99}));
+        assertEquals(config.getTimeWindow(), Duration.ofMinutes(5));
+        assertEquals(config.getBuckets(), 10);
     }
 }

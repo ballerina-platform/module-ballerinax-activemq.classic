@@ -49,14 +49,12 @@ import java.util.logging.Logger;
 public final class ActiveMQMetricsUtil {
 
     private static final Logger LOGGER = Logger.getLogger(ActiveMQMetricsUtil.class.getName());
-    // The windows the runtime's observer uses for response_time_seconds.
-    private static final StatisticConfig[] DURATION_STATISTICS = {
-            StatisticConfig.builder().expiry(Duration.ofSeconds(10))
-                    .percentiles(StatisticConfig.DEFAULT.getPercentiles()).build(),
-            StatisticConfig.builder().expiry(Duration.ofMinutes(1))
-                    .percentiles(StatisticConfig.DEFAULT.getPercentiles()).build(),
-            StatisticConfig.builder().expiry(Duration.ofMinutes(5))
-                    .percentiles(StatisticConfig.DEFAULT.getPercentiles()).build()};
+    // The one statistic config every event connector gives its duration gauges.
+    static final StatisticConfig DURATION_STATISTIC_CONFIG = StatisticConfig.builder()
+            .percentiles(0.5, 0.75, 0.9, 0.95, 0.99)
+            .expiry(Duration.ofMinutes(5))
+            .buckets(10)
+            .build();
 
     private ActiveMQMetricsUtil() {
     }
@@ -277,20 +275,20 @@ public final class ActiveMQMetricsUtil {
             DefaultMetricRegistry.getInstance().gauge(new MetricId(
                     ActiveMQObservabilityConstants.METRIC_DATABINDING_DURATION,
                     ActiveMQObservabilityConstants.METRIC_DATABINDING_DURATION_DESCRIPTION, metricTags(tags)),
-                    DURATION_STATISTICS).setValue(nanos / 1e9);
+                    DURATION_STATISTIC_CONFIG).setValue(nanos / 1e9);
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to time an ActiveMQ data binding", t);
         }
     }
 
-    // A reconnect, timed like the runtime times calls: response_time_seconds uses the same statistic configs.
+    // A reconnect: the connector runs it on its own, so the runtime doesn't time it.
     static void recordReconnect(ServerEndpoint endpoint, EventSource source, double seconds, String errorType) {
         Map<String, String> tags = baseTags(endpoint, source);
         tags.put(ActiveMQObservabilityConstants.TAG_OPERATION_TYPE, ActiveMQObservabilityConstants.OPERATION_RECONNECT);
         tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE, errorType);
         DefaultMetricRegistry.getInstance().gauge(new MetricId(ActiveMQObservabilityConstants.METRIC_OPERATION_DURATION,
                 ActiveMQObservabilityConstants.METRIC_OPERATION_DURATION_DESCRIPTION, metricTags(tags)),
-                DURATION_STATISTICS).setValue(seconds);
+                DURATION_STATISTIC_CONFIG).setValue(seconds);
     }
 
     // The base set of spec 7.6, which every event_* metric carries.
