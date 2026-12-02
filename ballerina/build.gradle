@@ -50,8 +50,11 @@ abstract class PatchBallerinaScriptsTask extends DefaultTask {
                         def lines = original.split('\n').toList()
                         lines = lines.collect { it.replace('--sun-misc-unsafe-memory-access=allow', '').trim() }.findAll { !it.isEmpty() }
                         def shebangIdx = lines.findIndexOf { it.startsWith('#!') }
+                        // The export this task adds is marked, so a later run replaces it if the toolchain moves.
+                        def marker = ' # set by patchBallerinaScripts'
+                        lines = lines.findAll { !it.endsWith(marker) }
                         if (shebangIdx >= 0 && !lines.any { it.startsWith('export JAVA_HOME=') }) {
-                            lines.add(shebangIdx + 1, "export JAVA_HOME='${java25Home}'")
+                            lines.add(shebangIdx + 1, "export JAVA_HOME='${java25Home}'${marker}")
                         }
                         def patched = lines.join('\n') + '\n'
                         if (patched != original) { file.text = patched }
