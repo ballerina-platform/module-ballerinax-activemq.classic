@@ -16,8 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already worked. A plain `classic:Message` parameter keeps its existing behavior unchanged. A
   payload that can't be converted to the requested type is routed to `onError` instead of being
   silently dropped.
+- Added support for Ballerina `transaction` blocks in producers (`transacted: true`), and in consumers and
+  `Listener` services (`SESSION_TRANSACTED`).
+- Emit the standard `event_*` metrics of the Ballerina observability standard for event integrations.
+- Propagate the trace context through the `traceparent`, `tracestate` and `baggage` message properties, so that a
+  `Listener` handler span is a child of the span that sent the message.
+- Add the standard event-integration tags to producer, consumer, `Caller` and handler spans, and trace the
+  commit and rollback of `transaction` blocks.
+- Link receive spans to the spans that sent their messages, and settlement spans to the spans that received
+  them.
 
 ### Changed
+- Move to Ballerina Swan Lake Update 14 (2201.14.2) and Java 25.
 - Moved the test-only `TestProducer` native helper out of the released `activemq.classic-native` jar into a
   separate `testOnly`-scoped jar, so test utilities no longer ship in the production artifact.
 

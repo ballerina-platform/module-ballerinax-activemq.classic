@@ -1,0 +1,175 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com)
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package io.ballerina.lib.activemq.observability;
+
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.UnsettledMessage;
+import io.ballerina.lib.activemq.observability.ActiveMQTransactionTrace.Outcome;
+import jakarta.jms.JMSException;
+import jakarta.jms.Session;
+import org.testng.annotations.Test;
+
+import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.Map;
+
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
+
+/**
+ * Settles messages tracked for a session end to end: the per-session list, the outcome rule, and the end of a
+ * transaction block.
+ */
+public class ActiveMQSettlementTest {
+
+    private static final EventSource SOURCE = EventSource.client(null);
+
+    @Test
+    public void aCommittedBlockAcceptsWhatItsSessionReceived() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        track(session, 6, "ID:2", 0);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED), List.of(
+                new SettledMessage("ID:1", "accepted", "none"), new SettledMessage("ID:2", "accepted", "none")));
+        // Settled once: the session has nothing left to settle.
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+    }
+
+    @Test
+    public void aRolledBackBlockDeadLettersOnceTheRedeliveriesAreUsed() throws JMSException {
+        Session session = session();
+        track(session, 5, "ID:1", 4);
+        track(session, 5, "ID:2", 5);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLED_BACK), List.of(
+                new SettledMessage("ID:1", "rejected", "redelivery_exhausted"),
+                new SettledMessage("ID:2", "rejected", "redelivery_exhausted")));
+    }
+
+    @Test
+    public void finishingABlockSettlesItsReceivingSession() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        new ActiveMQTransactionTrace(ActiveMQObservabilityConstants.TYPE_LISTENER, true)
+                .finish(session, false, Outcome.ROLLED_BACK, null);
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+    }
+
+    @Test
+    public void aSendingSessionKeepsWhatItTracksWhenItsBlockEnds() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        new ActiveMQTransactionTrace(ActiveMQObservabilityConstants.TYPE_CLIENT, false)
+                .finish(session, true, Outcome.COMMITTED, null);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).size(), 1);
+    }
+
+    @Test
+    public void closingASessionReleasesWhatItTracked() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        track(session, 6, "ID:2", 3);
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session), List.of(
+                new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
+        assertTrue(ActiveMQSettlementUtil.releaseUnsettled(session).isEmpty());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+    }
+
+    @Test
+    public void aSessionRollbackReleasesWhatItTracked() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        track(session, 6, "ID:2", 2);
+        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session), List.of(
+                new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+    }
+
+    @Test
+    public void aSessionRollbackDeadLettersOnceTheRedeliveriesAreUsed() throws JMSException {
+        Session session = session();
+        track(session, 3, "ID:1", 3);
+        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session),
+                List.of(new SettledMessage("ID:1", "rejected", "redelivery_exhausted")));
+    }
+
+    @Test
+    public void sessionsAreSettledSeparately() throws JMSException {
+        Session first = session();
+        Session second = session();
+        track(first, 6, "ID:1", 0);
+        track(second, 6, "ID:2", 0);
+        ActiveMQSettlementUtil.settleBlock(first, Outcome.COMMITTED);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(second, Outcome.COMMITTED),
+                List.of(new SettledMessage("ID:2", "accepted", "none")));
+    }
+
+    @Test
+    public void aFailedRollbackLeavesItsMessagesForTheSessionsClose() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLBACK_FAILED).isEmpty());
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session),
+                List.of(new SettledMessage("ID:1", "released", "none")));
+    }
+
+    @Test
+    public void anAcknowledgeSettlesAClientAcknowledgeSession() throws JMSException {
+        Session session = session(Session.CLIENT_ACKNOWLEDGE);
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, false);
+        assertTrue(ActiveMQSettlementUtil.releaseUnsettled(session).isEmpty());
+    }
+
+    @Test
+    public void anAcknowledgeLeavesATransactedSessionToItsCommitOrRollback() throws JMSException {
+        Session session = session(Session.SESSION_TRANSACTED);
+        track(session, 6, "ID:1", 0);
+        // JMS ignores an acknowledge in a transacted session.
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, false);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED),
+                List.of(new SettledMessage("ID:1", "accepted", "none")));
+    }
+
+    private static void track(Session session, int maxRedeliveries, String messageId, int redeliveryCounter) {
+        ActiveMQSettlementUtil.track(session, maxRedeliveries, SOURCE,
+                new UnsettledMessage(messageId, redeliveryCounter, "orders", Map.of()));
+    }
+
+    // A session the settlement code only uses as a key.
+    private static Session session() {
+        return session(-1);
+    }
+
+    // A session that also reports its acknowledge mode, or none when -1.
+    private static Session session(int acknowledgeMode) {
+        return (Session) Proxy.newProxyInstance(Session.class.getClassLoader(), new Class<?>[] {Session.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    case "toString" -> "session";
+                    case "getAcknowledgeMode" -> {
+                        if (acknowledgeMode < 0) {
+                            throw new AssertionError("Unexpected JMS operation: getAcknowledgeMode");
+                        }
+                        yield acknowledgeMode;
+                    }
+                    default -> throw new AssertionError("Unexpected JMS operation: " + method.getName());
+                });
+    }
+}

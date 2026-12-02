@@ -17,8 +17,8 @@ a broker to sending your first message.
 
 | Requirement | Version | Notes |
 |---|---|---|
-| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.x or later | `bal` CLI must be on `PATH` |
-| Java (JDK) | 17 or 21 | Set `JAVA_HOME` |
+| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.14.2 or later | `bal` CLI must be on `PATH` |
+| Java (JDK) | 25 | Set `JAVA_HOME` |
 | [Docker](https://docs.docker.com/get-docker/) | any recent version | Only needed for the local broker |
 
 ### 1. Start an ActiveMQ broker
@@ -65,18 +65,22 @@ public function main() returns error? {
         password = "admin"
     );
 
-    check producer->send({
-        payload: "{'item':'book','qty':2}".toBytes(),
-        properties: {"region": "APAC"}
-    }, {queueName: "orders.queue"});
+    check producer->send("{'item':'book','qty':2}".toBytes(), {queueName: "orders.queue"},
+            properties = {"region": "APAC"});
 
     check producer->close();
 }
 ```
 
-`messageId` is optional — the JMS provider assigns the real one on send, and it's populated on
-any message you receive back. Set it yourself only if you have a specific reason to; use
-`correlationId` instead for application-level correlation.
+The payload comes first. Optional settings, such as `correlationId` and `priority`, are named
+arguments. The broker assigns the `messageId`.
+
+To forward a received message, send its payload and any settings you want to keep. Other settings
+aren't copied:
+
+```ballerina
+check producer->send(message.payload, {queueName: "next.queue"}, priority = 7);
+```
 
 A producer can also be configured with a default `destination`, letting you omit it on every
 `send()` call unless you need to override it for a specific message:
@@ -85,7 +89,7 @@ A producer can also be configured with a default `destination`, letting you omit
 classic:MessageProducer producer = check new ("tcp://localhost:61616",
     destination = {queueName: "orders.queue"}
 );
-check producer->send({payload: "{'item':'book','qty':2}".toBytes()});
+check producer->send("{'item':'book','qty':2}".toBytes());
 ```
 
 ### 4. Receive a message from a queue
@@ -164,28 +168,77 @@ type is routed to `onError` (if defined) instead of being silently dropped.
 Use a `Topic` destination when calling `send`:
 
 ```ballerina
-check producer->send({
-    correlationId: "evt-001",
-    payload: "order placed".toBytes()
-}, {topicName: "order.events"});
+check producer->send("order placed".toBytes(), {topicName: "order.events"}, correlationId = "evt-001");
 ```
 
-### 7. Transactional sends
+### 7. Transactions
 
-Configure the producer with `transacted: true`, then group multiple sends into a single
-atomic operation:
+Producers, listeners and consumers can take part in a Ballerina `transaction` block.
+
+**Producer.** Set `transacted` to `true` and send inside a block. Messages are delivered on commit and
+discarded on rollback.
 
 ```ballerina
 classic:MessageProducer producer = check new ("tcp://localhost:61616", transacted = true);
-check producer->send({correlationId: "tx-1", payload: "order A".toBytes()}, {queueName: "orders.queue"});
-check producer->send({correlationId: "tx-2", payload: "audit A".toBytes()}, {queueName: "audit.queue"});
-check producer->'commit();   // both messages are delivered together
-check producer->close();
+transaction {
+    check producer->send("order A".toBytes(), {queueName: "orders.queue"});
+    check producer->send("audit A".toBytes(), {queueName: "audit.queue"});
+    check commit;
+}
 ```
 
-Call `'rollback()` (or simply `close()` without committing) to discard all buffered
-messages. `'commit()`/`'rollback()` return a `classic:Error` if the producer wasn't
-configured with `transacted: true`.
+**Listener.** Use `sessionAckMode: SESSION_TRANSACTED` and call `acknowledge()` first in the block.
+Nothing is settled until the block commits.
+
+```ballerina
+remote function onMessage(classic:Message message, classic:Caller caller) returns error? {
+    transaction {
+        check caller->acknowledge(message);
+        check producer->send("processed".toBytes(), {queueName: "results.queue"});
+        check commit;
+    }
+}
+```
+
+The session joins the block only at `acknowledge()`, so call it before any conditional logic. A
+`rollback` before `acknowledge()` doesn't cover the message. If `onMessage` returns an error or panics,
+unsettled messages are redelivered. If it returns normally without settling the message, for example
+after an early `rollback` or a caught error, call `caller->'rollback()` after the block, or the next
+commit acknowledges the message.
+
+**Consumer.** Use `ackMode: SESSION_TRANSACTED`. Receiving or acknowledging inside a block joins it.
+
+```ballerina
+classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
+    ackMode = classic:SESSION_TRANSACTED, destination = {queueName: "orders.queue"});
+transaction {
+    classic:Message? message = check consumer->receive(5000);
+    if message is classic:Message {
+        check producer->send("processed".toBytes(), {queueName: "results.queue"});
+    }
+    check commit;
+}
+```
+
+Good to know:
+- A commit or rollback covers everything the session has received since its last one, including
+  messages received before the block.
+- Producers commit first. If one fails, the rest roll back and the messages are redelivered.
+- Commits aren't atomic across sessions or with a database, so handle duplicates.
+- If ActiveMQ fails to commit, other resources in the same block, such as a database, can still commit,
+  depending on the runtime version. A message sent in that block is then lost. If the database write
+  and the message must both happen, use the outbox pattern: store the message with the database write,
+  and send it in a separate step.
+- Outside a block, transacted listeners and consumers settle with `'commit()` and `'rollback()`.
+- `receive()` on a non-transacted consumer isn't part of the block.
+
+These return a `classic:Error`:
+- sending outside a block with a transacted producer;
+- sending or acknowledging inside a block without a transacted session;
+- calling `'commit()` or `'rollback()` inside a block;
+- acknowledging another consumer's message inside a block;
+- using the same producer or consumer in two blocks at once, or a consumer inside and outside a block at
+  once.
 
 ### 8. SSL / TLS connection
 
@@ -239,6 +292,54 @@ classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
 Here, the broker prefetches up to 100 messages for this consumer, and a message that's rolled
 back is redelivered up to 3 times, waiting 2 seconds before the first retry. Both configurations
 are also accepted by `MessageProducer` and `Listener`.
+
+### 11. Observability
+
+The connector reports traces and metrics in the form of the Ballerina standard for event
+integrations. Enable observability in `Ballerina.toml`:
+
+```toml
+[build-options]
+observabilityIncluded = true
+```
+
+Then turn on tracing and metrics in `Config.toml`, and import the providers you report to (for
+example, `import ballerinax/jaeger as _;` and `import ballerinax/prometheus as _;`):
+
+```toml
+[ballerina.observe]
+tracingEnabled = true
+tracingProvider = "jaeger"
+metricsEnabled = true
+metricsReporter = "prometheus"
+```
+
+**Traces**
+
+- Every producer, consumer and `Caller` call has a span, and so does each `onMessage` and
+  `onError` run. Spans carry the standard tags, such as `event.stage`, `event.outcome`,
+  `destination.name` and `server.address`.
+- `send` writes the trace context into the `traceparent`, `tracestate` and `baggage` message properties.
+  The handler span of a `Listener` service that receives the message becomes its child.
+- A `transaction` block that sends or settles messages gets a `Transaction:commit` or
+  `Transaction:rollback` span.
+- A `receive` span, and a producer's `Transaction:commit` span, link to the `send` spans of their
+  messages. An `acknowledge`, `commit` or `rollback` links to the span that received each message
+  it settles, which links on to the `send`.
+
+**Metrics**
+
+| Metric | What it reports |
+|---|---|
+| `event_total` | Messages that were published, received or settled, by `event.stage` and `event.outcome` |
+| `event_bytes_transferred_total` | Payload bytes sent and received |
+| `event_inprogress` | Messages handed to the application and not yet settled (`inprogress.kind="inflight"`), and messages a `MessageConsumer` has prefetched but `receive` hasn't returned yet (`inprogress.kind="buffered"`) |
+| `event_links_active` | Connections and subscriptions to the broker that are up, by `link.kind` |
+| `event_databinding_duration_seconds` | Time to bind a payload to the type a `Listener` service's `onMessage` asks for |
+| `event_internal_operation_duration_seconds` | Time a `failover:` connection takes to reconnect |
+
+Metrics are tagged with the destination in a low-cardinality form, so message IDs and other
+per-message values never become metric labels.
 
 ### Broker containers (for local development)
 
@@ -327,7 +428,7 @@ for local development.
 
 ### Setting up the prerequisites
 
-1. Download and install Java SE Development Kit (JDK) version 21. You can download it from either of the following sources:
+1. Download and install Java SE Development Kit (JDK) version 25. You can download it from either of the following sources:
 
     * [Oracle JDK](https://www.oracle.com/java/technologies/downloads/)
     * [OpenJDK](https://adoptium.net/)

@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
 import jakarta.jms.IllegalStateException;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
@@ -83,6 +84,7 @@ public class MessageReceiver implements MessageListener {
      */
     public void consume() throws JMSException {
         this.consumer.setMessageListener(this);
+        this.messageDispatcher.subscriptionStarted();
     }
 
     /**
@@ -104,6 +106,7 @@ public class MessageReceiver implements MessageListener {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        this.messageDispatcher.subscriptionStopped();
         try {
             this.consumer.setMessageListener(null);
         } catch (IllegalStateException e) {
@@ -117,6 +120,7 @@ public class MessageReceiver implements MessageListener {
             try {
                 this.consumer.close();
                 this.session.close();
+                ActiveMQSettlementUtil.releaseUnsettled(this.session);
             } catch (JMSException e) {
                 this.messageDispatcher.onError(e);
             }
