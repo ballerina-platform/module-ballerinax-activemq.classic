@@ -99,6 +99,8 @@ public class MessageMapper {
     static final BString UNKNOWN = StringUtils.fromString("unknown");
     public static final String NATIVE_MESSAGE = "native.message";
     public static final String NATIVE_DESTINATION = "native.destination";
+    // The session that received a message, whose messages its acknowledge settles.
+    public static final String NATIVE_SESSION = "native.session";
 
     private static final UnionType PROPERTY_TYPE = TypeCreator.createUnionType(
             PredefinedTypes.TYPE_BOOLEAN, PredefinedTypes.TYPE_INT, PredefinedTypes.TYPE_BYTE,

@@ -145,7 +145,10 @@ function testTransactionFailedBlockDiscardsSends() returns error? {
     }
     check producer->close();
 
-    test:assertTrue(blockError is error, "the block should fail");
+    if blockError is () {
+        test:assertFail("the block should fail");
+    }
+    test:assertEquals(blockError.message(), "simulated failure", "the block should fail at failStep, not the send");
     test:assertEquals(check receiveTexts(queueName), [], "sends in a failed block must not be delivered");
 }
 
@@ -158,11 +161,15 @@ function testTransactionFailedSendRollsBackEarlierSends() returns error? {
     MessageProducer producer = check new (BROKER_URL, transacted = true, destination = {queueName});
 
     error? blockError = ();
+    Error? invalidSend = ();
     do {
         transaction {
             check producer->send("sent-before-failure");
-            // Priority 15 is invalid, so this send fails and `check` fails the block.
-            check producer->send("invalid", priority = 15);
+            // Priority 15 is invalid, so this send fails and fails the block.
+            invalidSend = producer->send("invalid", priority = 15);
+            if invalidSend is Error {
+                fail invalidSend;
+            }
             check commit;
         }
     } on fail error e {
@@ -170,7 +177,8 @@ function testTransactionFailedSendRollsBackEarlierSends() returns error? {
     }
     check producer->close();
 
-    test:assertTrue(blockError is Error, "the invalid send should fail the block");
+    test:assertTrue(invalidSend is Error, "the send with an invalid priority should fail");
+    test:assertTrue(blockError === invalidSend, "the invalid send, not the one before it, should fail the block");
     test:assertEquals(check receiveTexts(queueName), [],
             "a failed send must roll back the earlier sends in the same block");
 }
@@ -298,6 +306,7 @@ function testTwoProducersInOneBlock() returns error? {
     MessageProducer orders = check new (BROKER_URL, transacted = true, destination = {queueName: ordersQueue});
     MessageProducer audit = check new (BROKER_URL, transacted = true, destination = {queueName: auditQueue});
 
+    error? blockError = ();
     do {
         transaction {
             check orders->send("order-rolled-back");
@@ -305,8 +314,13 @@ function testTwoProducersInOneBlock() returns error? {
             check failStep();
             check commit;
         }
-    } on fail {
+    } on fail error e {
+        blockError = e;
     }
+    if blockError is () {
+        test:assertFail("the first block should fail");
+    }
+    test:assertEquals(blockError.message(), "simulated failure", "both sends should succeed before failStep");
     transaction {
         check orders->send("order-committed");
         check audit->send("audit-committed");
@@ -412,6 +426,7 @@ function testQueueAndTopicSendsCommitTogether() returns error? {
     MessageConsumer topicConsumer = check new (BROKER_URL, destination = {topicName});
     MessageProducer producer = check new (BROKER_URL, transacted = true);
 
+    error? blockError = ();
     do {
         transaction {
             check producer->send("queue-rolled-back", {queueName});
@@ -419,8 +434,13 @@ function testQueueAndTopicSendsCommitTogether() returns error? {
             check failStep();
             check commit;
         }
-    } on fail {
+    } on fail error e {
+        blockError = e;
     }
+    if blockError is () {
+        test:assertFail("the first block should fail");
+    }
+    test:assertEquals(blockError.message(), "simulated failure", "both sends should succeed before failStep");
     transaction {
         check producer->send("queue-committed", {queueName});
         check producer->send("topic-committed", {topicName});
@@ -536,6 +556,7 @@ function sendThenCloseFirst(MessageProducer first, MessageProducer second, boole
         if failBlock {
             check failStep();
         }
+        setFlag("producer.closefirst.committing");
         check commit;
     }
 }
@@ -560,6 +581,10 @@ function testFailedCommitRollsBackOtherProducers() returns error? {
     }
     check second->close();
 
+    lock {
+        test:assertTrue(txFlags.hasKey("producer.closefirst.committing"),
+                "both sends and the close should succeed, so that the commit is what fails");
+    }
     test:assertTrue(blockError is error, "the block should fail when a session can't commit");
     test:assertEquals(check receiveTexts(firstQueue), [], "closing a producer should discard its uncommitted sends");
     test:assertEquals(check receiveTexts(secondQueue), ["later"],

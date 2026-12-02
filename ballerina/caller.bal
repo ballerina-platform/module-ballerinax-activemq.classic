@@ -31,8 +31,8 @@ public isolated client class Caller {
     # ```
     #
     # Inside a `transaction` block, a service with `sessionAckMode: SESSION_TRANSACTED` joins the
-    # block. Commit acknowledges every message the session has received, and rollback redelivers
-    # them. The session joins the block only here, so call this first in the block, before any
+    # block. Commit acknowledges every message the session has received, and rollback hands them
+    # back for redelivery according to the configured redelivery policy. The session joins the block only here, so call this first in the block, before any
     # conditional logic. Otherwise a failure or `rollback` before it doesn't cover the message.
     #
     # ```ballerina

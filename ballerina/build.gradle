@@ -27,6 +27,8 @@ abstract class BallerinaExecHelper {
     @Inject abstract ExecOperations getExecOperations()
 }
 
+// Runs on every build: it only rewrites a script whose content changes.
+@UntrackedTask(because = "it patches scripts that other tasks unpack")
 abstract class PatchBallerinaScriptsTask extends DefaultTask {
     @Inject abstract JavaToolchainService getJavaToolchainService()
     @Input abstract Property<String> getJballerinaToolsBinPath()
@@ -199,7 +201,6 @@ tasks.register('stopActiveMQBroker') {
 
 task patchBallerinaScripts(type: PatchBallerinaScriptsTask) {
     dependsOn 'unpackJballerinaTools'
-    outputs.upToDateWhen { !tasks.named('unpackJballerinaTools').get().didWork }
     jballerinaToolsBinPath = layout.buildDirectory.dir("jballerina-tools-${project.ballerinaLangVersion}/bin").get().asFile.absolutePath
     ballerinaRuntimeBinPath = "${rootProject.projectDir.absolutePath}/target/ballerina-runtime/bin"
 }

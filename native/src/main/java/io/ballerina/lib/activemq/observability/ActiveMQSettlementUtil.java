@@ -162,13 +162,17 @@ public final class ActiveMQSettlementUtil {
 
     /**
      * Settles the session's messages on an acknowledge. A JMS acknowledge settles every message the session has
-     * received.
+     * received, in client acknowledge mode only: in a transacted session it does nothing, and the commit or rollback
+     * settles them.
      *
      * @param environment the environment of the acknowledge
-     * @param session     the session of the acknowledged message
+     * @param session     the session that received the acknowledged message, or null if unknown
      * @param failed      whether the acknowledge failed, which releases the messages for redelivery
      */
     public static void settleAcknowledge(Environment environment, Session session, boolean failed) {
+        if (!isClientAcknowledge(session)) {
+            return;
+        }
         settle(environment, session,
                 deliveries -> settled(deliveries, failed, ActiveMQObservabilityConstants.REASON_ACK_FAILED));
     }
@@ -228,6 +232,32 @@ public final class ActiveMQSettlementUtil {
     }
 
     /**
+     * Settles a message that onMessage failed on and that ActiveMQ drops instead of redelivering, as it does for a
+     * topic in DUPS_OK_ACKNOWLEDGE mode: rejected, since it won't be delivered again.
+     *
+     * @param connection the connection that received the message
+     * @param source     what the settlement is counted under
+     * @param message    the dropped message
+     * @param reason     the outcome reason
+     * @return the settled message; empty when observability is off
+     */
+    public static List<SettledMessage> settleDropped(Connection connection, EventSource source, Message message,
+                                                     String reason) {
+        if (!ObserveUtils.isObservabilityEnabled()) {
+            return List.of();
+        }
+        try {
+            List<SettledMessage> settled = List.of(UnsettledMessage.of(message)
+                    .settled(ActiveMQObservabilityConstants.OUTCOME_REJECTED, reason));
+            ActiveMQMetricsUtil.recordSettled(connection, source, settled);
+            return settled;
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to settle a dropped ActiveMQ message", t);
+            return List.of();
+        }
+    }
+
+    /**
      * Releases a closed session's unsettled messages: the broker delivers them again.
      *
      * @param session the closed session
@@ -277,12 +307,22 @@ public final class ActiveMQSettlementUtil {
     static List<SettledMessage> settleBlock(Session session, ActiveMQTransactionTrace.Outcome outcome)
             throws JMSException {
         Deliveries deliveries = DELIVERIES.get(session);
-        if (deliveries == null) {
+        if (deliveries == null || outcome == ActiveMQTransactionTrace.Outcome.ROLLBACK_FAILED) {
+            // A failed rollback hasn't handed the messages back: the session's close releases them.
             return List.of();
         }
         List<SettledMessage> settled = settledByBlock(deliveries.settleAll(), deliveries.maxRedeliveries(), outcome);
         ActiveMQMetricsUtil.recordSettled(connectionOf(session), deliveries.source(), settled);
         return settled;
+    }
+
+    // A closed session has already released what it tracked.
+    private static boolean isClientAcknowledge(Session session) {
+        try {
+            return session != null && session.getAcknowledgeMode() == Session.CLIENT_ACKNOWLEDGE;
+        } catch (JMSException e) {
+            return false;
+        }
     }
 
     // The connection a session belongs to, or null for a session that isn't ActiveMQ's.
@@ -296,6 +336,7 @@ public final class ActiveMQSettlementUtil {
             case COMMITTED -> settledAs(unsettled, false, ActiveMQObservabilityConstants.NONE);
             case COMMIT_FAILED -> settledAs(unsettled, true, ActiveMQObservabilityConstants.REASON_COMMIT_FAILED);
             case ROLLED_BACK -> rolledBack(unsettled, maxRedeliveries, null, ActiveMQObservabilityConstants.NONE);
+            case ROLLBACK_FAILED -> List.of();
         };
     }
 
@@ -437,7 +478,8 @@ public final class ActiveMQSettlementUtil {
     /**
      * The unsettled messages of one session, by message ID in the order they arrived. A JMS acknowledge, commit or
      * rollback settles all of them, so only the whole list is taken. It is bounded, dropping the oldest, so that a
-     * session that never settles can't grow it without limit. Once closed, it tracks nothing more.
+     * session that never settles can't grow it without limit. A dropped message leaves the in-flight gauge and isn't
+     * counted when it settles. Once closed, it tracks nothing more.
      */
     static final class Deliveries {
 

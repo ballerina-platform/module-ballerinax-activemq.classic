@@ -61,7 +61,9 @@ public final class ActiveMQConnectionObserver implements TransportListener {
     private final Map<ActiveMQMessageConsumer, EventSource> bufferedConsumers = new HashMap<>();
     // The broker the gauges are counted under while the connection is up, or null while it is down.
     private ServerEndpoint countedEndpoint = null;
-    private long interruptedAt = -1;
+    // Whether a reconnect is being timed, and since when: System.nanoTime() can be negative.
+    private boolean reconnecting = false;
+    private long interruptedAt = 0;
     private boolean closed = false;
 
     private ActiveMQConnectionObserver(ActiveMQConnection connection, String type) {
@@ -121,15 +123,29 @@ public final class ActiveMQConnectionObserver implements TransportListener {
     }
 
     /**
-     * Lowers the gauges of a connection that is closed, or stopped for good.
+     * Lowers the gauges of a connection that is closed. A connection that is still open, such as one whose shutdown
+     * failed before closing it, keeps them.
      *
      * @param connection the connection
      */
     public static void connectionClosed(Connection connection) {
+        if (!isClosed(connection)) {
+            return;
+        }
         ActiveMQConnectionObserver observer = OBSERVERS.remove(connection);
         if (observer != null) {
             observer.close();
         }
+    }
+
+    /**
+     * Whether a connection is closed. ActiveMQ marks a connection closed even when its close fails.
+     *
+     * @param connection the connection
+     * @return true if it is closed, or isn't an ActiveMQ connection
+     */
+    public static boolean isClosed(Connection connection) {
+        return !(connection instanceof ActiveMQConnection activeMQConnection) || activeMQConnection.isClosed();
     }
 
     /**
@@ -185,7 +201,8 @@ public final class ActiveMQConnectionObserver implements TransportListener {
     @Override
     public void transportInterupted() {
         synchronized (this) {
-            if (interruptedAt < 0) {
+            if (!reconnecting) {
+                reconnecting = true;
                 interruptedAt = System.nanoTime();
             }
         }
@@ -204,13 +221,17 @@ public final class ActiveMQConnectionObserver implements TransportListener {
         }
         try {
             ServerEndpoint endpoint = ActiveMQObservabilityUtil.serverEndpoint(activeMQConnection);
+            if (ServerEndpoint.UNKNOWN.equals(endpoint)) {
+                // Not on a broker yet: counted when the transport resumes on one.
+                return;
+            }
             countedEndpoint = endpoint;
             ActiveMQMetricsUtil.linksGauge(endpoint, connectionSource, ActiveMQObservabilityConstants.LINK_CONNECTION)
                     .increment();
             subscriptions.forEach((source, count) -> ActiveMQMetricsUtil.linksGauge(endpoint, source,
                     ActiveMQObservabilityConstants.LINK_SUBSCRIPTION).increment(count));
             bufferedConsumers.forEach((consumer, source) -> addBuffered(endpoint, source, consumer));
-            if (interruptedAt >= 0) {
+            if (reconnecting) {
                 recordReconnect(endpoint, ActiveMQObservabilityConstants.NONE);
             }
         } catch (Throwable t) {
@@ -222,7 +243,7 @@ public final class ActiveMQConnectionObserver implements TransportListener {
     private synchronized void down(String reconnectErrorType) {
         ServerEndpoint endpoint = countedEndpoint;
         if (endpoint == null) {
-            if (reconnectErrorType != null && interruptedAt >= 0) {
+            if (reconnectErrorType != null && reconnecting) {
                 recordReconnect(ServerEndpoint.UNKNOWN, reconnectErrorType);
             }
             return;
@@ -241,7 +262,7 @@ public final class ActiveMQConnectionObserver implements TransportListener {
 
     private void recordReconnect(ServerEndpoint endpoint, String errorType) {
         double seconds = (System.nanoTime() - interruptedAt) / 1e9;
-        interruptedAt = -1;
+        reconnecting = false;
         ActiveMQMetricsUtil.recordReconnect(endpoint, connectionSource, seconds, errorType);
     }
 

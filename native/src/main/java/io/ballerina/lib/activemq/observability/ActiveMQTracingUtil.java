@@ -102,8 +102,10 @@ public final class ActiveMQTracingUtil {
     }
 
     /**
-     * Writes the trace context of the send's span into the message, replacing any the user set, and adds the
-     * message's tags to the span. Called just before the message is sent.
+     * Writes the trace context of the send's span into the message, and adds the message's tags to the span. Called
+     * just before the message is sent. A message that already has a {@code traceparent} keeps the trace context the
+     * user set. Otherwise each field the user set, such as their own {@code baggage}, is kept, and only the missing
+     * ones are written.
      *
      * @param environment the environment of the send
      * @param destination the destination of the send
@@ -139,12 +141,12 @@ public final class ActiveMQTracingUtil {
     }
 
     /**
-     * Adds the stage, outcome and error type to the span of a send. A transacted send is only published when the
-     * transaction commits, so it has no stage of its own.
+     * Adds the stage, outcome and error type to the span of a send. A successful transacted send is only published
+     * when the transaction commits, so it has no stage of its own.
      *
      * @param environment the environment of the send
      * @param result      the result of the send: null, or the error it returns
-     * @param transacted  whether the producer is transacted
+     * @param transacted  whether the send is published later, when its transaction commits
      */
     public static void traceSendOutcome(Environment environment, Object result, boolean transacted) {
         try {

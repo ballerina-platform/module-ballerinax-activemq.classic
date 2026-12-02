@@ -116,11 +116,9 @@ public final class Actions {
 
     public static Object receive(Environment environment, BObject bConsumer, long timeoutMs, BTypedesc bTypedesc) {
         traceCall(environment, bConsumer);
-        if (timeoutMs < 0) {
-            return createError(ACTIVEMQ_ERROR,
-                    "Invalid timeout: " + timeoutMs + " ms. The timeout must not be negative");
-        }
-        Object result = receiveFrom(environment, bConsumer, bTypedesc, state -> state.consumer.receive(timeoutMs));
+        Object result = timeoutMs < 0
+                ? createError(ACTIVEMQ_ERROR, "Invalid timeout: " + timeoutMs + " ms. The timeout must not be negative")
+                : receiveFrom(environment, bConsumer, bTypedesc, state -> state.consumer.receive(timeoutMs));
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }
@@ -176,6 +174,7 @@ public final class Actions {
             ActiveMQMetricsUtil.recordReceived(state.connection, state.eventSource, jmsMsg, state.autoAcknowledge);
             BMap<BString, Object> bMsg = MessageMapper.toBallerinaMessage(jmsMsg, bTypedesc);
             bMsg.addNativeData(NATIVE_STATE, state);
+            bMsg.addNativeData(MessageMapper.NATIVE_SESSION, state.session);
             return bMsg;
         } catch (JMSException e) {
             boolean closed;
@@ -228,7 +227,10 @@ public final class Actions {
                 return doAcknowledge(environment, state.session, jmsMsg);
             }
         }
-        return doAcknowledge(environment, null, jmsMsg);
+        // Received by a listener service.
+        Session receivingSession = message.getNativeData(MessageMapper.NATIVE_SESSION) instanceof Session session
+                ? session : null;
+        return doAcknowledge(environment, receivingSession, jmsMsg);
     }
 
     // The session is the one that received the message, whose messages the acknowledge settles; null if unknown.
@@ -259,7 +261,13 @@ public final class Actions {
         traceCall(environment, bConsumer);
         Object result = settleExplicitly(bConsumer, "rollback", "roll back",
                 SessionTransactionContext::rollbackSession,
-                failed -> ActiveMQSettlementUtil.settleRollback(environment, sessionOf(bConsumer)));
+                failed -> {
+                    // A failed rollback hasn't handed the messages back: they are settled once it, or the session's
+                    // close, does.
+                    if (!failed) {
+                        ActiveMQSettlementUtil.settleRollback(environment, sessionOf(bConsumer));
+                    }
+                });
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }
@@ -272,8 +280,12 @@ public final class Actions {
         }
         Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "consumer");
-        ActiveMQSettlementUtil.releaseUnsettled(state.session);
-        ActiveMQConnectionObserver.connectionClosed(state.connection);
+        // A closed connection hands back what the session hadn't settled. ActiveMQ marks it closed even when the
+        // close fails.
+        if (ActiveMQConnectionObserver.isClosed(state.connection)) {
+            ActiveMQSettlementUtil.releaseUnsettled(state.session);
+            ActiveMQConnectionObserver.connectionClosed(state.connection);
+        }
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }

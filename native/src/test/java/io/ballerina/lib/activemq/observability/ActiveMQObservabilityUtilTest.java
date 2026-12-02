@@ -32,8 +32,6 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -283,9 +281,17 @@ public class ActiveMQObservabilityUtilTest {
     }
 
     @Test
-    public void runtimeContextsGetTheLocalHost() throws UnknownHostException {
-        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags(null, "client", "orders");
-        assertEquals(tags.get("host"), InetAddress.getLocalHost().getHostName());
+    public void runtimeContextsGetTheLocalHost() {
+        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags(null, "client", "orders", "app-host-1");
+        assertEquals(tags.get("host"), "app-host-1");
+        assertEquals(tags.get("destination.template"), "orders");
+        assertEquals(tags.get("module"), "activemq.classic");
+    }
+
+    @Test
+    public void runtimeContextsLeaveOutAnUnresolvedHost() {
+        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags(null, "client", "orders", null);
+        assertFalse(tags.containsKey("host"));
         assertEquals(tags.get("destination.template"), "orders");
         assertEquals(tags.get("module"), "activemq.classic");
     }

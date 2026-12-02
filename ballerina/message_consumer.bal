@@ -98,7 +98,8 @@ public isolated client class MessageConsumer {
     # ```
     #
     # Inside a `transaction` block, a consumer with `ackMode: SESSION_TRANSACTED` joins the block.
-    # Commit acknowledges every message the consumer has received, and rollback redelivers them.
+    # Commit acknowledges every message the consumer has received, and rollback hands them back for
+    # redelivery according to the configured redelivery policy.
     #
     # ```ballerina
     # transaction {
