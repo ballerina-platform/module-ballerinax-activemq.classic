@@ -559,8 +559,9 @@ function testListenerAcknowledgeOfUnreceivedRecordInBlockDoesNothing() returns e
         sessionAckMode: SESSION_TRANSACTED
     } service object {
         remote function onMessage(Message message, Caller caller) returns error? {
-            // A record no consumer received, so it must not bring the session into the block.
-            TextMessage built = {payload: "built"};
+            // A record no consumer received, so it must not bring the session into the block, even with the
+            // received message's ID.
+            TextMessage built = {payload: "built", messageId: message.messageId ?: "none"};
             Error? result = ();
             transaction {
                 result = caller->acknowledge(built);
