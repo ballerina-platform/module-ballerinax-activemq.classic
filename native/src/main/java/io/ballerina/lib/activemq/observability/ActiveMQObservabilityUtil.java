@@ -206,10 +206,16 @@ public final class ActiveMQObservabilityUtil {
     // The tags of the runtime's context of a handler or client call: the standard tags, the destination and the
     // local host. The host goes on these contexts only, never on the event_* metrics.
     static Map<String, String> runtimeTags(Connection connection, String type, String destinationTemplate) {
+        return runtimeTags(connection, type, destinationTemplate, LocalHost.NAME);
+    }
+
+    // The host is left out when it can't be resolved (null).
+    static Map<String, String> runtimeTags(Connection connection, String type, String destinationTemplate,
+                                           String host) {
         Map<String, String> tags = standardTags(connection, type);
         tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, destinationTemplate);
-        if (LocalHost.NAME != null) {
-            tags.put(ActiveMQObservabilityConstants.TAG_HOST, LocalHost.NAME);
+        if (host != null) {
+            tags.put(ActiveMQObservabilityConstants.TAG_HOST, host);
         }
         return tags;
     }

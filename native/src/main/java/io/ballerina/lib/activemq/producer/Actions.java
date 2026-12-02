@@ -130,9 +130,11 @@ public final class Actions {
             }
             return null;
         });
-        boolean transacted = producerState != null && producerState.transactionContext != null;
-        ActiveMQTracingUtil.traceSendOutcome(environment, result, transacted);
-        if (!transacted) {
+        // A transacted send is published when its block commits. One that fails is counted now, as it never will be.
+        boolean deferred = producerState != null && producerState.transactionContext != null
+                && !(result instanceof BError);
+        ActiveMQTracingUtil.traceSendOutcome(environment, result, deferred);
+        if (!deferred) {
             ActiveMQMetricsUtil.recordPublished(producerState == null ? null : producerState.connection,
                     attempt.destination, attempt.message, result instanceof BError error ? error : null);
         }

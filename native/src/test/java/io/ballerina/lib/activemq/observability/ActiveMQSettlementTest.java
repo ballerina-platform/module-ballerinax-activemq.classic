@@ -119,6 +119,33 @@ public class ActiveMQSettlementTest {
                 List.of(new SettledMessage("ID:2", "accepted", "none")));
     }
 
+    @Test
+    public void aFailedRollbackLeavesItsMessagesForTheSessionsClose() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLBACK_FAILED).isEmpty());
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session),
+                List.of(new SettledMessage("ID:1", "released", "none")));
+    }
+
+    @Test
+    public void anAcknowledgeSettlesAClientAcknowledgeSession() throws JMSException {
+        Session session = session(Session.CLIENT_ACKNOWLEDGE);
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, false);
+        assertTrue(ActiveMQSettlementUtil.releaseUnsettled(session).isEmpty());
+    }
+
+    @Test
+    public void anAcknowledgeLeavesATransactedSessionToItsCommitOrRollback() throws JMSException {
+        Session session = session(Session.SESSION_TRANSACTED);
+        track(session, 6, "ID:1", 0);
+        // JMS ignores an acknowledge in a transacted session.
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, false);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED),
+                List.of(new SettledMessage("ID:1", "accepted", "none")));
+    }
+
     private static void track(Session session, int maxRedeliveries, String messageId, int redeliveryCounter) {
         ActiveMQSettlementUtil.track(session, maxRedeliveries, SOURCE,
                 new UnsettledMessage(messageId, redeliveryCounter, "orders", Map.of()));
@@ -126,11 +153,22 @@ public class ActiveMQSettlementTest {
 
     // A session the settlement code only uses as a key.
     private static Session session() {
+        return session(-1);
+    }
+
+    // A session that also reports its acknowledge mode, or none when -1.
+    private static Session session(int acknowledgeMode) {
         return (Session) Proxy.newProxyInstance(Session.class.getClassLoader(), new Class<?>[] {Session.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "equals" -> proxy == args[0];
                     case "toString" -> "session";
+                    case "getAcknowledgeMode" -> {
+                        if (acknowledgeMode < 0) {
+                            throw new AssertionError("Unexpected JMS operation: getAcknowledgeMode");
+                        }
+                        yield acknowledgeMode;
+                    }
                     default -> throw new AssertionError("Unexpected JMS operation: " + method.getName());
                 });
     }

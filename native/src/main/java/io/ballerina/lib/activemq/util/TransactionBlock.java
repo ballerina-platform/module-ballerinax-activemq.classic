@@ -114,8 +114,8 @@ final class TransactionBlock implements BallerinaTransactionContext {
                 if (failure == null) {
                     sessionContext.commitInBlock();
                     outcome = Outcome.COMMITTED;
-                } else {
-                    rollbackSession(sessionContext);
+                } else if (rollbackSession(sessionContext) != null) {
+                    outcome = Outcome.ROLLBACK_FAILED;
                 }
             } catch (JMSException | RuntimeException e) {
                 failure = createError(ACTIVEMQ_ERROR, "Failed to commit the transaction: " + e.getMessage(), e);
@@ -136,20 +136,25 @@ final class TransactionBlock implements BallerinaTransactionContext {
     @Override
     public void rollback() {
         for (SessionTransactionContext sessionContext : end()) {
+            BError rollbackFailure = null;
             try {
-                rollbackSession(sessionContext);
+                rollbackFailure = rollbackSession(sessionContext);
             } finally {
-                sessionContext.finishTrace(false, Outcome.ROLLED_BACK, null);
+                sessionContext.finishTrace(false,
+                        rollbackFailure == null ? Outcome.ROLLED_BACK : Outcome.ROLLBACK_FAILED, rollbackFailure);
                 sessionContext.leaveTransaction();
             }
         }
     }
 
-    private static void rollbackSession(SessionTransactionContext sessionContext) {
+    // Returns the failure, or null.
+    private static BError rollbackSession(SessionTransactionContext sessionContext) {
         try {
             sessionContext.rollbackSession();
+            return null;
         } catch (JMSException | RuntimeException e) {
             ERR_OUT.println("Failed to roll back the transaction: " + e.getMessage());
+            return createError(ACTIVEMQ_ERROR, "Failed to roll back the transaction: " + e.getMessage(), e);
         }
     }
 

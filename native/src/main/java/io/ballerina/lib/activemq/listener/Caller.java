@@ -80,7 +80,13 @@ public class Caller {
         traceCall(environment, caller);
         Object result = settleExplicitly(caller, "roll back", "Error while rolling back the transaction: ",
                 SessionTransactionContext::rollbackSession,
-                failed -> ActiveMQSettlementUtil.settleRollback(environment, sessionOf(caller)));
+                failed -> {
+                    // A failed rollback hasn't handed the messages back: they are settled once it, or the session's
+                    // close, does.
+                    if (!failed) {
+                        ActiveMQSettlementUtil.settleRollback(environment, sessionOf(caller));
+                    }
+                });
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }
@@ -117,14 +123,18 @@ public class Caller {
             }
             return transactionContext.joinCurrentTransaction(environment);
         }
+        // The acknowledge settles the messages of the session that received the message, which may not be this
+        // service's.
+        Session receivingSession = message.getNativeData(MessageMapper.NATIVE_SESSION) instanceof Session session
+                ? session : null;
         try {
             Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
             if (Objects.nonNull(nativeMessage)) {
                 ((Message) nativeMessage).acknowledge();
-                ActiveMQSettlementUtil.settleAcknowledge(environment, sessionOf(caller), false);
+                ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, false);
             }
         } catch (JMSException exception) {
-            ActiveMQSettlementUtil.settleAcknowledge(environment, sessionOf(caller), true);
+            ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, true);
             return createError(ACTIVEMQ_ERROR,
                     String.format("Error occurred while sending acknowledgement for the message: %s",
                             exception.getMessage()), exception);

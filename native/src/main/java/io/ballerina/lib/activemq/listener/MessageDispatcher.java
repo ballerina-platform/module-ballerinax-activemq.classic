@@ -85,6 +85,7 @@ public class MessageDispatcher {
     private final String destinationName;
     // Auto and dups-ok sessions acknowledge a message themselves once onMessage has it.
     private final boolean autoAcknowledge;
+    private final boolean dropsFailedDelivery;
     private final EventSource eventSource;
     private final SessionTransactionContext transactionContext;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
@@ -111,6 +112,9 @@ public class MessageDispatcher {
         this.eventSource = eventSourceOf(serviceConfig, destinationName);
         String ackMode = serviceConfig.ackMode();
         this.autoAcknowledge = AUTO_ACKNOWLEDGE_MODE.equals(ackMode) || DUPS_OK_ACKNOWLEDGE_MODE.equals(ackMode);
+        // ActiveMQ doesn't keep a topic's messages in DUPS_OK_ACKNOWLEDGE mode, so it can't redeliver one that
+        // onMessage throws on.
+        this.dropsFailedDelivery = DUPS_OK_ACKNOWLEDGE_MODE.equals(ackMode) && serviceConfig instanceof TopicConfig;
         this.transactionContext = transacted
                 ? new SessionTransactionContext(session, new Object(), "service's session", true,
                 ActiveMQObservabilityConstants.TYPE_LISTENER) : null;
@@ -159,9 +163,11 @@ public class MessageDispatcher {
             }
             bError.printStackTrace();
         } catch (JMSException | ActiveMQDatabindingException e) {
-            List<SettledMessage> settled = undoDelivery() ? settleRolledBack(message,
-                    e instanceof ActiveMQDatabindingException ? ActiveMQObservabilityConstants.REASON_VALIDATION_FAILED
-                            : ActiveMQObservabilityConstants.NONE) : List.of();
+            String reason = e instanceof ActiveMQDatabindingException
+                    ? ActiveMQObservabilityConstants.REASON_VALIDATION_FAILED : ActiveMQObservabilityConstants.NONE;
+            List<SettledMessage> settled = dropsFailedDelivery
+                    ? ActiveMQSettlementUtil.settleDropped(connection, eventSource, message, reason)
+                    : undoDelivery() ? settleRolledBack(message, reason) : List.of();
             onError(e, observedProperties(ON_ERROR_METHOD, message, settled));
             throw new ActiveMQMessageProcessingException(e);
         }
@@ -276,7 +282,7 @@ public class MessageDispatcher {
                 session.recover();
             }
             // In the auto modes, ActiveMQ rolls the delivery back itself once onMessage throws. A topic in
-            // DUPS_OK_ACKNOWLEDGE mode is the exception: ActiveMQ doesn't keep its message, so it isn't redelivered.
+            // DUPS_OK_ACKNOWLEDGE mode is the exception (see dropsFailedDelivery).
             return true;
         } catch (JMSException e) {
             ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());
@@ -330,6 +336,7 @@ public class MessageDispatcher {
                     break;
                 case TypeTags.RECORD_TYPE_TAG:
                     BMap<BString, Object> bMessage = bindMessage(message, (RecordType) referredType);
+                    bMessage.addNativeData(MessageMapper.NATIVE_SESSION, session);
                     if (transactionContext != null) {
                         bMessage.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
                     }

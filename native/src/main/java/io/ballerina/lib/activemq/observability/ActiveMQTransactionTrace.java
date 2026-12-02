@@ -59,7 +59,9 @@ public final class ActiveMQTransactionTrace {
         /** The session's commit failed, which hands its messages back. */
         COMMIT_FAILED,
         /** The session was rolled back. */
-        ROLLED_BACK
+        ROLLED_BACK,
+        /** The session's rollback failed. Its messages are settled when it closes. */
+        ROLLBACK_FAILED
     }
 
     private final String type;
@@ -174,7 +176,7 @@ public final class ActiveMQTransactionTrace {
                 ? ActiveMQObservabilityUtil.standardTags(activeMQSession.getConnection(), type) : new HashMap<>();
         // A block can use several destinations.
         tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, ActiveMQObservabilityConstants.NONE);
-        boolean failed = commitRequested && outcome != Outcome.COMMITTED;
+        boolean failed = commitRequested ? outcome != Outcome.COMMITTED : outcome == Outcome.ROLLBACK_FAILED;
         tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
                 ActiveMQObservabilityUtil.errorType(failed ? failure : null));
         tags.putAll(transactionTags(outcome));
@@ -195,8 +197,8 @@ public final class ActiveMQTransactionTrace {
     }
 
     // What happened to the transaction, as the RabbitMQ connector reports it: committed or rolled back. A failed
-    // commit has no outcome; the span is marked as failed instead. The messages' own outcomes are counted in
-    // event_total and, for a receiving session, are the span's settled events.
+    // commit or rollback has no outcome: the span is marked as failed instead. The messages' own outcomes are
+    // counted in event_total and, for a receiving session, are the span's settled events.
     static Map<String, String> transactionTags(Outcome outcome) {
         Map<String, String> tags = new HashMap<>();
         tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.STAGE_SETTLED);
