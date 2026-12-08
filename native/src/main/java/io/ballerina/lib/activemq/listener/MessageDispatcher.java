@@ -85,7 +85,6 @@ public class MessageDispatcher {
     private final String destinationName;
     // Auto and dups-ok sessions acknowledge a message themselves once onMessage returns normally.
     private final boolean autoAcknowledge;
-    private final boolean dropsFailedDelivery;
     private final EventSource eventSource;
     private final SessionTransactionContext transactionContext;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
@@ -112,9 +111,6 @@ public class MessageDispatcher {
         this.eventSource = eventSourceOf(serviceConfig, destinationName);
         String ackMode = serviceConfig.ackMode();
         this.autoAcknowledge = AUTO_ACKNOWLEDGE_MODE.equals(ackMode) || DUPS_OK_ACKNOWLEDGE_MODE.equals(ackMode);
-        // ActiveMQ doesn't keep a topic's messages in DUPS_OK_ACKNOWLEDGE mode, so it can't redeliver one that
-        // onMessage throws on.
-        this.dropsFailedDelivery = DUPS_OK_ACKNOWLEDGE_MODE.equals(ackMode) && serviceConfig instanceof TopicConfig;
         this.transactionContext = transacted
                 ? new SessionTransactionContext(session, new Object(), "service's session", true,
                 ActiveMQObservabilityConstants.TYPE_LISTENER) : null;
@@ -182,9 +178,6 @@ public class MessageDispatcher {
     private List<SettledMessage> handBack(Message message, Throwable failure) {
         String reason = failure instanceof ActiveMQDatabindingException
                 ? ActiveMQObservabilityConstants.REASON_VALIDATION_FAILED : ActiveMQObservabilityConstants.NONE;
-        if (dropsFailedDelivery) {
-            return ActiveMQSettlementUtil.settleDropped(connection, eventSource, message, reason);
-        }
         // A session that tracks its messages knows whether the handler settled this one before it failed; a
         // message the handler never got, or one in the auto modes, is given as the failed message.
         Message failedMessage = autoAcknowledge || !(failure instanceof BError) ? message : null;
@@ -299,8 +292,8 @@ public class MessageDispatcher {
             if (session.getAcknowledgeMode() == Session.CLIENT_ACKNOWLEDGE) {
                 session.recover();
             }
-            // In the auto modes, ActiveMQ rolls the delivery back itself once onMessage throws. A topic in
-            // DUPS_OK_ACKNOWLEDGE mode is the exception (see dropsFailedDelivery).
+            // In the auto modes, ActiveMQ rolls the delivery back itself once onMessage throws. A topic service in
+            // DUPS_OK_ACKNOWLEDGE mode has an AUTO_ACKNOWLEDGE session (see Listener.attach), so this covers it too.
             return true;
         } catch (JMSException e) {
             ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());

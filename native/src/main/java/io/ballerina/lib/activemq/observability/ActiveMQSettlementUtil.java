@@ -232,32 +232,6 @@ public final class ActiveMQSettlementUtil {
     }
 
     /**
-     * Settles a message that onMessage failed on and that ActiveMQ drops instead of redelivering, as it does for a
-     * topic in DUPS_OK_ACKNOWLEDGE mode: rejected, since it won't be delivered again.
-     *
-     * @param connection the connection that received the message
-     * @param source     what the settlement is counted under
-     * @param message    the dropped message
-     * @param reason     the outcome reason
-     * @return the settled message; empty when observability is off
-     */
-    public static List<SettledMessage> settleDropped(Connection connection, EventSource source, Message message,
-                                                     String reason) {
-        if (!ObserveUtils.isObservabilityEnabled()) {
-            return List.of();
-        }
-        try {
-            List<SettledMessage> settled = List.of(UnsettledMessage.of(message)
-                    .settled(ActiveMQObservabilityConstants.OUTCOME_REJECTED, reason));
-            ActiveMQMetricsUtil.recordSettled(connection, source, settled);
-            return settled;
-        } catch (Throwable t) {
-            LOGGER.log(Level.FINE, "Failed to settle a dropped ActiveMQ message", t);
-            return List.of();
-        }
-    }
-
-    /**
      * Releases a closed session's unsettled messages: the broker delivers them again.
      *
      * @param session the closed session
