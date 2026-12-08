@@ -172,6 +172,12 @@ and in `DUPS_OK_ACKNOWLEDGE` on a queue, a message whose `onMessage` returns an 
 the same way. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, ActiveMQ doesn't redeliver failed messages,
 so use `AUTO_ACKNOWLEDGE` for a topic service that needs redelivery.
 
+If `onMessage` returns an error or panics, or the payload can't be converted, the message isn't
+acknowledged in any `sessionAckMode`. It is redelivered as the `redeliveryPolicy` allows (6 times by
+default) and then moved to the broker's dead letter queue, `ActiveMQ.DLQ` by default. So `onMessage`
+can run more than once for a message, and should be safe to repeat. A returned error and a conversion
+failure also go to `onError`; a panic is logged.
+
 ### 6. Publish to a topic
 
 Use a `Topic` destination when calling `send`:

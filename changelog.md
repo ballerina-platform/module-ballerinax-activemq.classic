@@ -46,5 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and
   durable subscriptions.
+- Fixed a `Listener` losing messages whose `onMessage` returned an error or panicked. In
+  `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes they were acknowledged, and in `CLIENT_ACKNOWLEDGE`
+  mode the next `acknowledge()` removed them. They are now redelivered as the `redeliveryPolicy` allows
+  and then dead-lettered, as they already were in `SESSION_TRANSACTED` mode, so `onMessage` can run
+  more than once for a message.
 - Fixed data binding errors not saying why a payload couldn't be converted. A payload that wasn't valid
   JSON, for example, failed with `Data binding failed: {}`.
