@@ -187,52 +187,58 @@ ActiveMQ virtual topics use ordinary destination names. Publish to the topic `Vi
 
 ### 4.1. The Message Record
 
+`SendOptions` holds the settings a sender can set. They are passed to `send` as named arguments, or as a `SendOptions` value. `Message` is a received message: it includes the same settings, plus the fields the broker sets.
+
 ```ballerina
-public type Message record {|
-    string messageId?;
-    int timestamp?;
+public type SendOptions record {|
     string correlationId?;
     Destination replyTo?;
-    Destination destination?;
     boolean persistent?;
-    boolean redelivered?;
     string 'type?;
     int expiry?;
-    int deliveryTime?;
     int priority?;
-    string userId?;
-    string format?;
     map<Property> properties?;
-    anydata payload;
     int scheduledDelay?;
     int scheduledPeriod?;
     int scheduledRepeat?;
     string scheduledCron?;
 |};
+
+public type Message record {|
+    *SendOptions;
+    string messageId?;
+    int timestamp?;
+    Destination destination?;
+    boolean redelivered?;
+    int deliveryTime?;
+    string userId?;
+    string format?;
+    anydata payload;
+|};
 ```
 
 | Field | On send | On receive |
 |---|---|---|
-| `messageId` | Ignored. The broker client assigns the ID. | Always set. |
-| `timestamp` | Ignored. | Set when greater than `0`. |
+| `messageId` | Not a send option. The broker client assigns the ID. | Always set. |
+| `timestamp` | Not a send option. | Set when greater than `0`. |
 | `correlationId` | Used. | Set when present. |
 | `replyTo` | Used. | Set when present. |
-| `destination` | Ignored. Use the `send` argument or the producer's default. | Set when present. |
+| `destination` | Not a send option. Use the `send` argument or the producer's default. | Set when present. |
 | `persistent` | Used. Defaults to the JMS default, persistent. | Always set. |
-| `redelivered` | Ignored. | Always set. |
+| `redelivered` | Not a send option. | Always set. |
 | `'type` | Used. | Set when present. |
 | `expiry` | Used as an absolute time in milliseconds since the epoch. `0` means no expiry. A time in the past results in a time-to-live of 1 ms. | Set when greater than `0`. |
-| `deliveryTime` | Ignored. | Set when greater than `0`. |
+| `deliveryTime` | Not a send option. | Set when greater than `0`. |
 | `priority` | Used. Must be `0` to `9`, otherwise `send` returns an error. Defaults to the JMS default, `4`. | Always set. |
-| `userId` | Ignored. | Set when the message has `JMSXUserID`. |
-| `format` | Ignored. | Always set: `"text"` for a `TextMessage`, `"binary"` for a `BytesMessage`, otherwise `"unknown"`. |
+| `userId` | Not a send option. | Set when the message has `JMSXUserID`. |
+| `format` | Not a send option. | Always set: `"text"` for a `TextMessage`, `"binary"` for a `BytesMessage`, otherwise `"unknown"`. |
 | `properties` | Used. See [Message Properties](#44-message-properties). | Always set. |
-| `payload` | Required. See [Sending Payloads](#42-sending-payloads). | See [Receiving Payloads](#43-receiving-payloads). |
+| `payload` | The first argument of `send`. See [Sending Payloads](#42-sending-payloads). | See [Receiving Payloads](#43-receiving-payloads). |
 | `scheduledDelay`, `scheduledPeriod`, `scheduledRepeat`, `scheduledCron` | Used. See [Scheduled Delivery](#45-scheduled-delivery). | Not set. |
 
 ### 4.2. Sending Payloads
 
-The runtime type of `payload` determines the JMS message that is created.
+The runtime type of the payload passed to `send` determines the JMS message that is created. A record or map is always the payload: `send({payload: "hello"})` sends a `MapMessage` with a `payload` entry.
 
 | Runtime type | JMS message |
 |---|---|
@@ -317,7 +323,7 @@ public type ProducerConfiguration record {|
 | Function | Description |
 |---|---|
 | `init(string url, *ProducerConfiguration configurations) returns Error?` | Connects to the broker. |
-| `send(Message message, Destination? destination = ()) returns Error?` | Sends a message. The `destination` argument overrides the default. An error is returned if neither is available. |
+| `send(anydata payload, Destination? destination = (), *SendOptions options) returns Error?` | Sends the payload, with the settings in `options`, given as named arguments such as `priority = 7`. The `destination` argument overrides the default. An error is returned if neither is available. |
 | `close() returns Error?` | Closes the producer and its connection. Uncommitted messages are discarded. |
 
 `close` can be called more than once. Any other call after `close` returns an error. Session operations on one producer are serialized, so it can be shared between strands.
@@ -433,13 +439,13 @@ Each service has its own session and receives messages one at a time, in order. 
 | Situation | Effect on the message | Notification |
 |---|---|---|
 | `onMessage` returns normally | Handled according to the acknowledgement mode. | None. |
-| `onMessage` returns an error | In `AUTO_ACKNOWLEDGE` mode, and in `DUPS_OK_ACKNOWLEDGE` mode on a queue, handed back for redelivery and dead-lettered once the redelivery policy is exhausted. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, not redelivered. In `SESSION_TRANSACTED` mode, the session's unsettled messages are rolled back and redelivered. In `CLIENT_ACKNOWLEDGE` mode, left for the service to settle through the `Caller`. | `onError` is called on every attempt. |
-| `onMessage` panics | In `SESSION_TRANSACTED` mode, the session's unsettled messages are rolled back and redelivered. In other modes, not rolled back or redelivered by the connector. | Printed to standard error. |
-| The payload can't be bound to the declared type | Handed back for redelivery in every acknowledgement mode, except on a topic in `DUPS_OK_ACKNOWLEDGE` mode, where it isn't redelivered. Once the redelivery policy is exhausted, it's handled by the broker's dead-letter policy, as described in [Redelivery Policy](#25-redelivery-policy). | `onError` is called on every attempt. |
+| `onMessage` returns an error | The session's unsettled messages are handed back for redelivery in every acknowledgement mode. Once the redelivery policy is exhausted, they're handled by the broker's dead-letter policy, as described in [Redelivery Policy](#25-redelivery-policy). A message that `onMessage` already acknowledged or committed stays settled. | `onError` is called on every attempt. |
+| `onMessage` panics | Handed back as for a returned error. | Printed to standard error. |
+| The payload can't be bound to the declared type | Handed back as for a returned error. | `onError` is called on every attempt. |
 
 In `SESSION_TRANSACTED` mode, a message that was already committed stays settled if `onMessage` fails afterwards. If `onMessage` returns normally without settling a message, for example after catching an error, call `caller->'rollback()` to retry it; otherwise the next commit acknowledges it.
 
-Handing back a message works as follows. After a binding failure, `SESSION_TRANSACTED` rolls back the transaction and `CLIENT_ACKNOWLEDGE` recovers the session, so other uncommitted or unacknowledged messages in the session are also redelivered. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes, the ActiveMQ client performs the redelivery. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, the ActiveMQ client doesn't track delivered messages, so a message that is handed back isn't redelivered or dead-lettered; use `AUTO_ACKNOWLEDGE` for a topic service that needs redelivery. By default, later messages for that service wait while a redelivery delay is pending; the ActiveMQ `nonBlockingRedelivery` connection property, set through `properties`, changes this.
+Handing back a message works as follows. `SESSION_TRANSACTED` rolls back the transaction and `CLIENT_ACKNOWLEDGE` recovers the session, so other uncommitted or unacknowledged messages in the session are also redelivered. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes, the ActiveMQ client performs the redelivery. A topic service in `DUPS_OK_ACKNOWLEDGE` mode uses an `AUTO_ACKNOWLEDGE` session, because the ActiveMQ client doesn't track the messages a topic consumer receives in `DUPS_OK_ACKNOWLEDGE` mode and couldn't redeliver them. Once its redeliveries run out, the broker discards a non-durable topic subscription's message instead of dead-lettering it, because it doesn't keep those messages. By default, later messages for that service wait while a redelivery delay is pending; the ActiveMQ `nonBlockingRedelivery` connection property, set through `properties`, changes this.
 
 If the service has no `onError` method, the error is printed to standard error. If `onError` returns an error, it is printed. If `onError` panics, consumption for that service stops.
 
@@ -447,9 +453,9 @@ If the service has no `onError` method, the error is printed to standard error. 
 
 | `classic:AcknowledgementMode` | Behaviour |
 |---|---|
-| `AUTO_ACKNOWLEDGE` | The session acknowledges each message automatically when `receive` returns or `onMessage` returns normally. If `onMessage` returns an error, the message is redelivered instead. |
+| `AUTO_ACKNOWLEDGE` | The session acknowledges each message automatically when `receive` returns or `onMessage` returns normally. If `onMessage` returns an error or panics, the message is redelivered instead. |
 | `CLIENT_ACKNOWLEDGE` | The application calls `acknowledge`. Acknowledging a message also acknowledges every earlier message received by the session. |
-| `DUPS_OK_ACKNOWLEDGE` | The session acknowledges lazily, which can deliver duplicates after a failure. As with `AUTO_ACKNOWLEDGE`, a message whose `onMessage` returns an error is redelivered, except on a topic, where ActiveMQ doesn't redeliver it. |
+| `DUPS_OK_ACKNOWLEDGE` | The session acknowledges lazily, which can deliver duplicates after a failure. As with `AUTO_ACKNOWLEDGE`, a message whose `onMessage` fails is redelivered. A `Listener` service on a topic acknowledges each message as in `AUTO_ACKNOWLEDGE` instead, so that a failed message can be redelivered. |
 | `SESSION_TRANSACTED` | Messages are grouped into a local transaction, ended by a Ballerina `transaction` block or, outside a block, by `'commit()` or `'rollback()`. |
 
 ## 9. Errors

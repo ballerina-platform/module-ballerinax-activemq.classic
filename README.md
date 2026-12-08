@@ -165,18 +165,13 @@ service classic:Service on mqListener {
 
 The `payload` field's declared type determines the conversion — see [section 4](#4-receive-a-message-from-a-queue)
 for the full set of supported combinations. A payload that can't be converted to the requested
-type is reported to `onError` (if defined) and the message is redelivered. Once the redelivery
-policy is exhausted, the broker dead-letters it: by default, a persistent message goes to
-`ActiveMQ.DLQ` and a non-persistent message is discarded. In the default `AUTO_ACKNOWLEDGE` mode,
-and in `DUPS_OK_ACKNOWLEDGE` on a queue, a message whose `onMessage` returns an error is redelivered
-the same way. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, ActiveMQ doesn't redeliver failed messages,
-so use `AUTO_ACKNOWLEDGE` for a topic service that needs redelivery.
+type is reported to `onError` (if defined).
 
 If `onMessage` returns an error or panics, or the payload can't be converted, the messages the session
 hasn't settled yet are handed back, in every `sessionAckMode`. They are redelivered as the
-`redeliveryPolicy` allows (6 times by default) and then moved to the broker's dead letter queue,
-`ActiveMQ.DLQ` by default. The broker discards a non-durable topic subscription's messages instead,
-because it doesn't keep them. A message that `onMessage` already acknowledged or committed stays settled:
+`redeliveryPolicy` allows (6 times by default) and then dead-lettered: by default, a persistent message
+goes to `ActiveMQ.DLQ` and a non-persistent message is discarded. The broker also discards a non-durable
+topic subscription's messages, because it doesn't keep them. A message that `onMessage` already acknowledged or committed stays settled:
 a later failure doesn't undo it. So `onMessage` can run more than once for a message, and should be safe
 to repeat. A returned error and a conversion failure also go to `onError`; a panic is logged.
 
