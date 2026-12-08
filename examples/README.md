@@ -14,6 +14,10 @@ to understand how to produce, consume, and reliably process messages with an Act
    with `classic:Listener`/`classic:Service`, processing each message as it's pushed to the
    service instead of pulling for it.
 
+4. [Transactions](transactions/Transactions.md) - Send and receive inside Ballerina `transaction`
+   blocks: a committed block delivers its messages, a failed one discards them, and a receive and a
+   send in the same block happen together.
+
 ## Prerequisites
 
 All examples connect to a local ActiveMQ broker. Start one with Docker:
@@ -41,7 +45,8 @@ bal run
 [Receive From Queue](receive-from-queue/Receive%20From%20Queue.md) can be run in either order —
 messages sent to a queue stay there until received. [Listener Service](listener-service/Listener%20Service.md)
 should be started before [Send To Queue](send-to-queue/Send%20To%20Queue.md) so it's already
-subscribed when the messages arrive.
+subscribed when the messages arrive. [Transactions](transactions/Transactions.md) uses its own queues
+and runs on its own.
 
 ## Running against local, unpublished changes
 
