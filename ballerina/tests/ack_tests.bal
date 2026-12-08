@@ -539,6 +539,74 @@ function testItAckDupsOkReturnedErrorIsDeadLettered() returns error? {
         "a message whose handler returned an error should be moved to ActiveMQ.DLQ, not acknowledged");
 }
 
+isolated int itAckDupsOkTopicGoodCount = 0;
+
+// ActiveMQ can't redeliver a topic message it acknowledges lazily, so a DUPS_OK_ACKNOWLEDGE topic service
+// acknowledges each message instead: a failed message is still redelivered and dead-lettered.
+@test:Config {
+    groups: ["integration", "ack"]
+}
+function testItAckDupsOkTopicReturnedErrorIsDeadLettered() returns error? {
+    string topicName = "it.ack.dups.returnederror.topic";
+    string testTag = "it-ack-dups-topic-returnederror";
+    check drainDeadLetters(testTag);
+    lock {
+        itAckFailedHandlerCounts[testTag] = 0;
+        itAckFailedHandlerCounts[testTag + ":onError"] = 0;
+    }
+    lock { itAckDupsOkTopicGoodCount = 0; }
+
+    // Durable, because the broker dead-letters only what it keeps: a non-durable subscriber's messages are
+    // discarded once their redeliveries run out.
+    Listener topicListener = check new (brokerUrl, username = username, password = password,
+        clientID = "it-ack-dups-topic-client");
+    Service svc = @ServiceConfig {
+        topicName: "it.ack.dups.returnederror.topic",
+        consumerType: DURABLE,
+        subscriberName: "it-ack-dups-topic-sub",
+        sessionAckMode: DUPS_OK_ACKNOWLEDGE,
+        redeliveryPolicy: {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            string failingTag = testTagOf(message);
+            if failingTag != "" {
+                countFailedHandlerDelivery(failingTag);
+                return error(INTENTIONAL_HANDLER_FAILURE);
+            }
+            lock { itAckDupsOkTopicGoodCount += 1; }
+        }
+
+        remote function onError(Error err) returns error? {
+            countHandlerFailureReported("it-ack-dups-topic-returnederror", err);
+        }
+    };
+    check topicListener.attach(svc, "it-ack-dups-topic-returnederror-svc");
+    check topicListener.'start();
+
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    check prod->send("handler fails", {topicName}, properties = {"testTag": testTag});
+    check prod->send("handler succeeds", {topicName});
+    check prod->close();
+
+    _ = waitUntil(isolated function () returns boolean {
+        int good;
+        lock { good = itAckDupsOkTopicGoodCount; }
+        return good >= 1 && failedHandlerDeliveries("it-ack-dups-topic-returnederror") >= 3
+            && failedHandlerDeliveries("it-ack-dups-topic-returnederror:onError") >= 3;
+    });
+    runtime:sleep(1);
+    check topicListener.gracefulStop();
+
+    test:assertEquals(failedHandlerDeliveries(testTag), 3,
+        "the failed message should be delivered 1 + maximumRedeliveries times");
+    test:assertEquals(failedHandlerDeliveries(testTag + ":onError"), 3, "each returned error should reach onError");
+    lock {
+        test:assertEquals(itAckDupsOkTopicGoodCount, 1, "the other message should be delivered once");
+    }
+    test:assertTrue(check isDeadLettered(testTag),
+        "a topic message whose handler returned an error should be moved to ActiveMQ.DLQ, not dropped");
+}
+
 isolated int itAckClientReturnedErrorGoodCount = 0;
 
 // Without handing the failed message back, acknowledging the next message would remove it too.

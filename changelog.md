@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes they were acknowledged, and in `CLIENT_ACKNOWLEDGE`
   mode the next `acknowledge()` removed them. They are now redelivered as the `redeliveryPolicy` allows
   and then dead-lettered, as they already were in `SESSION_TRANSACTED` mode, so `onMessage` can run
-  more than once for a message.
+  more than once for a message. A service on a topic in `DUPS_OK_ACKNOWLEDGE` mode now acknowledges each
+  message as in `AUTO_ACKNOWLEDGE`, because ActiveMQ can't redeliver a lazily acknowledged topic message.
 - Fixed data binding errors not saying why a payload couldn't be converted. A payload that wasn't valid
   JSON, for example, failed with `Data binding failed: {}`.
