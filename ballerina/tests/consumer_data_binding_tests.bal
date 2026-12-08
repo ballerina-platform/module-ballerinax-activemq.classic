@@ -221,6 +221,27 @@ function testDataBindingTypeMismatch() returns error? {
 @test:Config {
     groups: ["integration", "dataBinding"]
 }
+function testDataBindingFailureIncludesReason() returns error? {
+    check drainQueue("it.databind.reason.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send("not a number".toBytes(), {queueName: "it.databind.reason.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.reason.queue"});
+    record {|*Message; int payload;|}|error? received = consumer->receive(5000);
+    check consumer->close();
+    if received !is error {
+        test:assertFail("should return an error when the bytes aren't JSON for an int");
+    }
+    test:assertTrue(received.message().startsWith("Data binding failed: "), received.message());
+    test:assertNotEquals(received.message(), "Data binding failed: {}",
+        "the error should say why the payload couldn't be converted");
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
 function testCreateTemporaryQueueConsumer() returns error? {
     MessageConsumer|Error result = new (brokerUrl,
         username = username, password = password, destination = {queueName: "", temporary: true});

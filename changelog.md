@@ -46,3 +46,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and
   durable subscriptions.
+- Fixed data binding errors not saying why a payload couldn't be converted. A payload that wasn't valid
+  JSON, for example, failed with `Data binding failed: {}`.
