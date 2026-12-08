@@ -57,6 +57,7 @@ public class MessageDispatcher {
     private final Service nativeService;
     private final Session session;
     private final SessionTransactionContext transactionContext;
+    private final boolean autoAcknowledged;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
     /**
@@ -65,14 +66,17 @@ public class MessageDispatcher {
      * @param ballerinaRuntime  the Ballerina runtime for invoking service methods
      * @param nativeService     the wrapped Ballerina service
      * @param session           the JMS session for creating caller objects
-     * @param transacted        whether the session is transacted
+     * @param sessionAckMode    the acknowledgement mode the session was created with
      */
-    MessageDispatcher(Runtime ballerinaRuntime, Service nativeService, Session session, boolean transacted) {
+    MessageDispatcher(Runtime ballerinaRuntime, Service nativeService, Session session, int sessionAckMode) {
         this.ballerinaRuntime = ballerinaRuntime;
         this.nativeService = nativeService;
         this.session = session;
-        this.transactionContext = transacted
+        this.transactionContext = sessionAckMode == Session.SESSION_TRANSACTED
                 ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
+        // In CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED sessions the service settles messages through the Caller.
+        this.autoAcknowledged = sessionAckMode == Session.AUTO_ACKNOWLEDGE
+                || sessionAckMode == Session.DUPS_OK_ACKNOWLEDGE;
     }
 
     /** Associates this dispatcher with its MessageReceiver, so a failing onError handler can stop delivery. */
@@ -81,8 +85,9 @@ public class MessageDispatcher {
     }
 
     /**
-     * Dispatches a message to onMessage. A returned error goes to onError and a panic is logged; a transacted
-     * session is rolled back in both cases.
+     * Dispatches a message to onMessage. A returned error goes to onError and a panic is logged. A transacted
+     * session is rolled back in both cases; an auto-acknowledge session hands back a message whose onMessage
+     * returned an error.
      */
     public void onMessage(Message message) {
         try {
@@ -94,6 +99,13 @@ public class MessageDispatcher {
             if (result instanceof BError bError) {
                 rollbackFailedDelivery();
                 onError(bError);
+                if (autoAcknowledged) {
+                    // JMS acknowledges once this method returns normally, which would lose the message.
+                    // Throwing makes ActiveMQ redeliver it and dead-letter it after maximumRedeliveries,
+                    // except on a topic in DUPS_OK_ACKNOWLEDGE, where ActiveMQ doesn't track delivered
+                    // messages and so doesn't redeliver it.
+                    throw new ActiveMQMessageProcessingException(bError);
+                }
             }
         } catch (BError bError) {
             rollbackFailedDelivery();
