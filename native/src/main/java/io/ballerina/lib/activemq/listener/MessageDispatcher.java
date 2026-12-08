@@ -83,7 +83,7 @@ public class MessageDispatcher {
     private final Session session;
     private final MessageConsumer consumer;
     private final String destinationName;
-    // Auto and dups-ok sessions acknowledge a message themselves once onMessage has it.
+    // Auto and dups-ok sessions acknowledge a message themselves once onMessage returns normally.
     private final boolean autoAcknowledge;
     private final boolean dropsFailedDelivery;
     private final EventSource eventSource;
@@ -126,24 +126,23 @@ public class MessageDispatcher {
     }
 
     /**
-     * Dispatches a message to onMessage. A returned error goes to onError and a panic is logged; a transacted
-     * session is rolled back in both cases.
+     * Dispatches a message to onMessage. If onMessage returns an error or panics, or the message can't be bound,
+     * the message is handed back, so it is redelivered and dead-lettered after maximumRedeliveries. A returned
+     * error and a binding failure go to onError, whose span reports the settlement; a panic is logged.
      */
     public void onMessage(Message message) {
         ActiveMQMetricsUtil.recordReceived(connection, eventSource, message, false);
         if (!autoAcknowledge) {
             ActiveMQSettlementUtil.trackDelivery(session, consumer, eventSource, message);
         }
+        Throwable failure;
+        BError panic = null;
         try {
             boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
             Object[] params = createOnMessageParams(message);
             StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, deliveryProperties(message));
-            Gauge inflight = null;
-            if (autoAcknowledge) {
-                // Bound, so the session acknowledges it however the handler ends; until then it is in flight.
-                ActiveMQMetricsUtil.recordAccepted(connection, eventSource, message);
-                inflight = ActiveMQMetricsUtil.handlerStarted(connection, eventSource);
-            }
+            // In the auto modes the session settles the message once onMessage ends; until then it is in flight.
+            Gauge inflight = autoAcknowledge ? ActiveMQMetricsUtil.handlerStarted(connection, eventSource) : null;
             Object result;
             try {
                 result = ballerinaRuntime.callMethod(
@@ -151,26 +150,45 @@ public class MessageDispatcher {
             } finally {
                 ActiveMQMetricsUtil.handlerFinished(inflight);
             }
-            if (result instanceof BError bError) {
-                List<SettledMessage> settled = rollbackFailedDelivery()
-                        ? settleRolledBack(null, ActiveMQObservabilityConstants.NONE) : List.of();
-                onError(bError, observedProperties(ON_ERROR_METHOD, message, settled));
+            if (!(result instanceof BError bError)) {
+                if (autoAcknowledge) {
+                    // Returning normally lets the session acknowledge it.
+                    ActiveMQMetricsUtil.recordAccepted(connection, eventSource, message);
+                }
+                return;
             }
+            failure = bError;
         } catch (BError bError) {
-            if (rollbackFailedDelivery()) {
-                // No handler span is left to report the settlement on.
-                settleRolledBack(null, ActiveMQObservabilityConstants.NONE);
-            }
-            bError.printStackTrace();
+            failure = bError;
+            panic = bError;
         } catch (JMSException | ActiveMQDatabindingException e) {
-            String reason = e instanceof ActiveMQDatabindingException
-                    ? ActiveMQObservabilityConstants.REASON_VALIDATION_FAILED : ActiveMQObservabilityConstants.NONE;
-            List<SettledMessage> settled = dropsFailedDelivery
-                    ? ActiveMQSettlementUtil.settleDropped(connection, eventSource, message, reason)
-                    : undoDelivery() ? settleRolledBack(message, reason) : List.of();
-            onError(e, observedProperties(ON_ERROR_METHOD, message, settled));
-            throw new ActiveMQMessageProcessingException(e);
+            failure = e;
         }
+        List<SettledMessage> settled = handBack(message, failure);
+        if (panic != null) {
+            // No handler span is left to report the settlement on.
+            panic.printStackTrace();
+        } else {
+            onError(failure, observedProperties(ON_ERROR_METHOD, message, settled));
+        }
+        throw new ActiveMQMessageProcessingException(failure);
+    }
+
+    /**
+     * Hands back a message that onMessage failed on, and settles it.
+     *
+     * @return the messages that were settled
+     */
+    private List<SettledMessage> handBack(Message message, Throwable failure) {
+        String reason = failure instanceof ActiveMQDatabindingException
+                ? ActiveMQObservabilityConstants.REASON_VALIDATION_FAILED : ActiveMQObservabilityConstants.NONE;
+        if (dropsFailedDelivery) {
+            return ActiveMQSettlementUtil.settleDropped(connection, eventSource, message, reason);
+        }
+        // A session that tracks its messages knows whether the handler settled this one before it failed; a
+        // message the handler never got, or one in the auto modes, is given as the failed message.
+        Message failedMessage = autoAcknowledge || !(failure instanceof BError) ? message : null;
+        return undoDelivery() ? settleRolledBack(failedMessage, reason) : List.of();
     }
 
     /**
@@ -267,9 +285,9 @@ public class MessageDispatcher {
     }
 
     /**
-     * Hands back a message the service never received, so it is redelivered and dead-lettered after
-     * maximumRedeliveries. ActiveMQ only does this itself for auto-ack sessions; in transacted and client-ack
-     * sessions the next commit/acknowledge would otherwise remove it.
+     * Hands back a message that onMessage failed on, so it is redelivered and dead-lettered after
+     * maximumRedeliveries. ActiveMQ only does this itself for auto-ack sessions, once onMessage throws; in
+     * transacted and client-ack sessions the next commit/acknowledge would otherwise remove it.
      *
      * @return whether the session's unsettled messages were handed back now
      */

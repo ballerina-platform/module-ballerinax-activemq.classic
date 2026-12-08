@@ -95,13 +95,10 @@ public class ActiveMQDeliveryObserverContext extends ActiveMQObserverContext {
                         ActiveMQObservabilityConstants.OUTCOME_SUCCESS);
                 spanTags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON,
                         ActiveMQObservabilityConstants.NONE);
-                if (autoAcknowledge) {
-                    // The handler runs only once the payload is bound, and the session then acknowledges the
-                    // message however the handler ends.
-                    settledMessages.add(new SettledMessage(spanTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID),
-                            ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE));
-                } else {
-                    // The session settles it later, on a call that links to this handler's span.
+                // In the auto modes the session settles the message once the handler has ended, so the outcome
+                // isn't known while this span is open: it is counted in the metrics, and the onError span reports
+                // a failed handler's settlement. The other modes settle it later, on a call that links to this span.
+                if (!autoAcknowledge) {
                     trackedMessageId = spanTags.get(ActiveMQObservabilityConstants.TAG_EVENT_ID);
                 }
             }
