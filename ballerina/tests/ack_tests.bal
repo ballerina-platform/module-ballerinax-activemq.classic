@@ -422,14 +422,31 @@ isolated function failedHandlerDeliveries(string key) returns int {
     }
 }
 
-// Sends one tagged message to a service whose onMessage fails, waits for the redeliveries, and returns how
-// many times onMessage ran.
-function deliverToFailingService(Service svc, string queueName, string testTag, int expectedDeliveries)
-        returns int|error {
+const string INTENTIONAL_HANDLER_FAILURE = "intentional handler failure";
+
+// The testTag property the failing message was sent with, or "" for any other message.
+isolated function testTagOf(Message message) returns string {
+    map<Property>? properties = message.properties;
+    Property? testTag = properties is map<Property> ? properties["testTag"] : ();
+    return testTag is string ? testTag : "";
+}
+
+// Counts an onError call that reports the handler's failure, under `<testTag>:onError`.
+isolated function countHandlerFailureReported(string testTag, Error err) {
+    if err.message() == INTENTIONAL_HANDLER_FAILURE {
+        countFailedHandlerDelivery(testTag + ":onError");
+    }
+}
+
+// Sends one tagged message to a service whose onMessage fails and waits for the redeliveries. Returns how many
+// times onMessage ran, and how many of those failures reached onError.
+function deliverToFailingService(Service svc, string queueName, string testTag, int expectedDeliveries,
+        int expectedOnErrors) returns [int, int]|error {
     check drainQueue(queueName);
     check drainDeadLetters(testTag);
     lock {
         itAckFailedHandlerCounts[testTag] = 0;
+        itAckFailedHandlerCounts[testTag + ":onError"] = 0;
     }
     Listener failingListener = check new (brokerUrl, username = username, password = password);
     check failingListener.attach(svc, testTag);
@@ -439,11 +456,12 @@ function deliverToFailingService(Service svc, string queueName, string testTag, 
     check prod->send("handler fails", {queueName}, properties = {"testTag": testTag});
     check prod->close();
 
-    _ = waitUntil(isolated function () returns boolean => failedHandlerDeliveries(testTag) >= expectedDeliveries);
+    _ = waitUntil(isolated function () returns boolean => failedHandlerDeliveries(testTag) >= expectedDeliveries
+        && failedHandlerDeliveries(testTag + ":onError") >= expectedOnErrors);
     // Gives the broker time to move the message to the DLQ.
     runtime:sleep(1);
     check failingListener.gracefulStop();
-    return failedHandlerDeliveries(testTag);
+    return [failedHandlerDeliveries(testTag), failedHandlerDeliveries(testTag + ":onError")];
 }
 
 // A handler that returns an error hasn't processed the message, so in every mode it is redelivered and
@@ -458,16 +476,18 @@ function testItAckAutoReturnedErrorIsDeadLettered() returns error? {
         redeliveryPolicy: {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
     } service object {
         remote function onMessage(Message message) returns error? {
-            countFailedHandlerDelivery("it-ack-auto-returnederror");
-            return error("intentional handler failure");
+            countFailedHandlerDelivery(testTagOf(message));
+            return error(INTENTIONAL_HANDLER_FAILURE);
         }
 
         remote function onError(Error err) returns error? {
+            countHandlerFailureReported("it-ack-auto-returnederror", err);
         }
     };
-    int deliveries = check deliverToFailingService(svc, "it.ack.auto.returnederror.queue",
-        "it-ack-auto-returnederror", 3);
+    [int, int] [deliveries, onErrors] = check deliverToFailingService(svc, "it.ack.auto.returnederror.queue",
+        "it-ack-auto-returnederror", 3, 3);
     test:assertEquals(deliveries, 3, "the failed message should be delivered 1 + maximumRedeliveries times");
+    test:assertEquals(onErrors, 3, "each returned error should reach onError");
     test:assertTrue(check isDeadLettered("it-ack-auto-returnederror"),
         "a message whose handler returned an error should be moved to ActiveMQ.DLQ, not acknowledged");
 }
@@ -482,11 +502,12 @@ function testItAckAutoPanicIsDeadLettered() returns error? {
         redeliveryPolicy: {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
     } service object {
         remote function onMessage(Message message) returns error? {
-            countFailedHandlerDelivery("it-ack-auto-panic");
+            countFailedHandlerDelivery(testTagOf(message));
             panic error("intentional handler panic");
         }
     };
-    int deliveries = check deliverToFailingService(svc, "it.ack.auto.panic.queue", "it-ack-auto-panic", 3);
+    [int, int] [deliveries, _] = check deliverToFailingService(svc, "it.ack.auto.panic.queue", "it-ack-auto-panic",
+        3, 0);
     test:assertEquals(deliveries, 3, "the failed message should be delivered 1 + maximumRedeliveries times");
     test:assertTrue(check isDeadLettered("it-ack-auto-panic"),
         "a message whose handler panicked should be moved to ActiveMQ.DLQ, not acknowledged");
@@ -502,16 +523,18 @@ function testItAckDupsOkReturnedErrorIsDeadLettered() returns error? {
         redeliveryPolicy: {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
     } service object {
         remote function onMessage(Message message) returns error? {
-            countFailedHandlerDelivery("it-ack-dups-returnederror");
-            return error("intentional handler failure");
+            countFailedHandlerDelivery(testTagOf(message));
+            return error(INTENTIONAL_HANDLER_FAILURE);
         }
 
         remote function onError(Error err) returns error? {
+            countHandlerFailureReported("it-ack-dups-returnederror", err);
         }
     };
-    int deliveries = check deliverToFailingService(svc, "it.ack.dups.returnederror.queue",
-        "it-ack-dups-returnederror", 3);
+    [int, int] [deliveries, onErrors] = check deliverToFailingService(svc, "it.ack.dups.returnederror.queue",
+        "it-ack-dups-returnederror", 3, 3);
     test:assertEquals(deliveries, 3, "the failed message should be delivered 1 + maximumRedeliveries times");
+    test:assertEquals(onErrors, 3, "each returned error should reach onError");
     test:assertTrue(check isDeadLettered("it-ack-dups-returnederror"),
         "a message whose handler returned an error should be moved to ActiveMQ.DLQ, not acknowledged");
 }
@@ -529,6 +552,7 @@ function testItAckClientAcknowledgeReturnedErrorIsDeadLettered() returns error? 
     check drainDeadLetters(testTag);
     lock {
         itAckFailedHandlerCounts[testTag] = 0;
+        itAckFailedHandlerCounts[testTag + ":onError"] = 0;
     }
     lock { itAckClientReturnedErrorGoodCount = 0; }
 
@@ -539,16 +563,17 @@ function testItAckClientAcknowledgeReturnedErrorIsDeadLettered() returns error? 
         redeliveryPolicy: {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
     } service object {
         remote function onMessage(Message message, Caller caller) returns error? {
-            map<Property>? properties = message.properties;
-            if properties is map<Property> && properties["testTag"] == "it-ack-client-returnederror" {
-                countFailedHandlerDelivery("it-ack-client-returnederror");
-                return error("intentional handler failure");
+            string failingTag = testTagOf(message);
+            if failingTag != "" {
+                countFailedHandlerDelivery(failingTag);
+                return error(INTENTIONAL_HANDLER_FAILURE);
             }
             lock { itAckClientReturnedErrorGoodCount += 1; }
             check caller->acknowledge(message);
         }
 
         remote function onError(Error err) returns error? {
+            countHandlerFailureReported("it-ack-client-returnederror", err);
         }
     };
     check clientAckListener.attach(svc, "it-ack-client-returnederror-svc");
@@ -562,13 +587,15 @@ function testItAckClientAcknowledgeReturnedErrorIsDeadLettered() returns error? 
     _ = waitUntil(isolated function () returns boolean {
         int good;
         lock { good = itAckClientReturnedErrorGoodCount; }
-        return good >= 1 && failedHandlerDeliveries("it-ack-client-returnederror") >= 3;
+        return good >= 1 && failedHandlerDeliveries("it-ack-client-returnederror") >= 3
+            && failedHandlerDeliveries("it-ack-client-returnederror:onError") >= 3;
     });
     runtime:sleep(1);
     check clientAckListener.gracefulStop();
 
     test:assertEquals(failedHandlerDeliveries(testTag), 3,
         "the failed message should be delivered 1 + maximumRedeliveries times");
+    test:assertEquals(failedHandlerDeliveries(testTag + ":onError"), 3, "each returned error should reach onError");
     lock {
         test:assertEquals(itAckClientReturnedErrorGoodCount, 1, "the other message should be processed once");
     }
