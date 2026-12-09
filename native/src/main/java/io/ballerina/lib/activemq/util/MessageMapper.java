@@ -108,6 +108,11 @@ public class MessageMapper {
     private static final MapType BALLERINA_PROPERTY_TYPE = TypeCreator.createMapType(
             "Property", PROPERTY_TYPE, getModule());
     private static final Pattern XML_DECLARATION = Pattern.compile("<\\?xml\\s.*?\\?>", Pattern.DOTALL);
+    // The payload text a parse error quotes: the JSON token it stopped at, or the XML character.
+    private static final Pattern JSON_TOKEN = Pattern.compile("unrecognized token '.*'( at line: \\d+ column: \\d+)",
+            Pattern.DOTALL);
+    private static final Pattern XML_CHARACTER = Pattern.compile("Unexpected character '.' \\(code \\d+\\)",
+            Pattern.DOTALL);
 
     /** Converts a JMS message to a Ballerina message record shaped by bTypedesc's payload field. */
     public static BMap<BString, Object> toBallerinaMessage(Message message, BTypedesc bTypedesc)
@@ -252,10 +257,24 @@ public class MessageMapper {
      * while a conversion error keeps it in the details, so both are included.
      */
     private static String describe(BError error) {
+        String message = withoutPayloadText(error.getMessage());
         if (error.getDetails() instanceof BMap<?, ?> details && !details.isEmpty()) {
-            return error.getMessage() + " " + details;
+            return message + " " + details;
         }
-        return error.getMessage();
+        return message;
+    }
+
+    /**
+     * Leaves out the payload text a parse error quotes, which can be sensitive and reaches error messages and logs.
+     * The reason, the expected format and the position are kept. A conversion error names only types, so it has
+     * nothing to leave out.
+     */
+    static String withoutPayloadText(String message) {
+        if (message == null) {
+            return null;
+        }
+        String withoutToken = JSON_TOKEN.matcher(message).replaceAll("unrecognized token$1");
+        return XML_CHARACTER.matcher(withoutToken).replaceAll("Unexpected character");
     }
 
     private static Object getPayloadFromTextMessage(TextMessage message, Type payloadType, int typeTag)
