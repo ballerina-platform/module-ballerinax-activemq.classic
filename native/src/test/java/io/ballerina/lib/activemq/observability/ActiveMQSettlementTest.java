@@ -142,6 +142,41 @@ public class ActiveMQSettlementTest {
     }
 
     @Test
+    public void aRejectedAcknowledgeKeepsTheMessagesForARetry() throws JMSException {
+        Session session = session(Session.CLIENT_ACKNOWLEDGE);
+        track(session, 6, "ID:1", 0);
+        track(session, 6, "ID:2", 0);
+        // The broker rejected a synchronous acknowledge: the session still holds both messages.
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, true, false);
+        // A recover or close later hands them back, and settles both.
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session), List.of(
+                new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
+    }
+
+    @Test
+    public void aRetriedAcknowledgeAcceptsWhatTheRejectedOneLeft() throws JMSException {
+        Session session = session(Session.CLIENT_ACKNOWLEDGE);
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, true, false);
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, false, false);
+        assertTrue(ActiveMQSettlementUtil.releaseUnsettled(session).isEmpty());
+    }
+
+    @Test
+    public void aFailedAcknowledgeOnALostConnectionReleasesTheMessages() throws JMSException {
+        Session session = session(Session.CLIENT_ACKNOWLEDGE);
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, true, true);
+        assertTrue(ActiveMQSettlementUtil.releaseUnsettled(session).isEmpty());
+    }
+
+    @Test
+    public void aSessionThatIsntActiveMQsIsTakenToHaveHandedItsMessagesBack() {
+        assertTrue(ActiveMQSettlementUtil.isHandedBack(session()));
+        assertTrue(ActiveMQSettlementUtil.isHandedBack(null));
+    }
+
+    @Test
     public void anAcknowledgeLeavesATransactedSessionToItsCommitOrRollback() throws JMSException {
         Session session = session(Session.SESSION_TRANSACTED);
         track(session, 6, "ID:1", 0);

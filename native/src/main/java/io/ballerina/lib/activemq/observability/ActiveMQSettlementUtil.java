@@ -177,12 +177,22 @@ public final class ActiveMQSettlementUtil {
      * received, in client acknowledge mode only: in a transacted session it does nothing, and the commit or rollback
      * settles them.
      *
+     * A failed acknowledge releases the messages only when the connection is closed or its transport has failed, so
+     * that the broker hands them back. Otherwise, as when the broker rejects a synchronous acknowledge, the session
+     * still holds them: they stay tracked, and whatever ends them later (a retried acknowledge, a recover, the close
+     * or a transport failure) settles them. The failed call itself shows on its span.
+     *
      * @param environment the environment of the acknowledge
      * @param session     the session that received the acknowledged message, or null if unknown
-     * @param failed      whether the acknowledge failed, which releases the messages for redelivery
+     * @param failed      whether the acknowledge failed
      */
     public static void settleAcknowledge(Environment environment, Session session, boolean failed) {
-        if (!isClientAcknowledge(session)) {
+        settleAcknowledge(environment, session, failed, failed && isHandedBack(session));
+    }
+
+    // handedBack: whether the messages of a failed acknowledge went back to the broker.
+    static void settleAcknowledge(Environment environment, Session session, boolean failed, boolean handedBack) {
+        if (!isClientAcknowledge(session) || (failed && !handedBack)) {
             return;
         }
         settle(environment, session, (unsettled, maxRedeliveries) ->
@@ -309,6 +319,15 @@ public final class ActiveMQSettlementUtil {
         } catch (JMSException e) {
             return false;
         }
+    }
+
+    // Whether a session's unacknowledged messages have gone back to the broker: its connection is closing or closed, or
+    // its transport has failed. A session that isn't ActiveMQ's can't tell, so it's taken to have handed them back.
+    static boolean isHandedBack(Session session) {
+        if (!(connectionOf(session) instanceof ActiveMQConnection connection)) {
+            return true;
+        }
+        return connection.isClosing() || connection.isClosed() || connection.isTransportFailed();
     }
 
     // The connection a session belongs to, or null for a session that isn't ActiveMQ's.
