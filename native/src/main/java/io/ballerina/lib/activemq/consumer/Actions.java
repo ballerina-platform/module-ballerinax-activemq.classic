@@ -105,7 +105,6 @@ public final class Actions {
             ConsumerState state = new ConsumerState(connection, session, consumer, destination, sessionMode);
             bConsumer.addNativeData(NATIVE_STATE, state);
             ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_CLIENT);
-            ActiveMQConnectionObserver.subscriptionStarted(connection, state.eventSource);
             ActiveMQConnectionObserver.bufferStarted(connection, state.eventSource, consumer);
         } catch (Exception e) {
             SessionResourceUtils.cleanupOnInitFailure(connection, session);

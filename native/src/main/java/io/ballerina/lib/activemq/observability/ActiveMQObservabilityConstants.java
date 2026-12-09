@@ -93,7 +93,6 @@ public final class ActiveMQObservabilityConstants {
     static final String INPROGRESS_BUFFERED = "buffered";
     static final String INPROGRESS_INFLIGHT = "inflight";
     static final String LINK_CONNECTION = "connection";
-    static final String LINK_SUBSCRIPTION = "subscription";
     static final String OPERATION_RECONNECT = "reconnect";
 
     static final String STAGE_RECEIVED = "received";

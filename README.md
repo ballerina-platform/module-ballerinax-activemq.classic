@@ -347,7 +347,7 @@ metricsReporter = "prometheus"
 | `event_total` | Messages that were published, received or settled, by `event.stage` and `event.outcome` |
 | `event_bytes_transferred_total` | Payload bytes sent and received |
 | `event_inprogress` | Messages handed to the application and not yet settled (`inprogress.kind="inflight"`), and messages a `MessageConsumer` has prefetched but `receive` hasn't returned yet (`inprogress.kind="buffered"`) |
-| `event_links_active` | Connections and subscriptions to the broker that are up, by `link.kind` |
+| `event_links_active` | Connections to the broker that are up (`link.kind="connection"`) |
 | `event_databinding_duration_seconds` | Time to bind a payload to the type a `Listener` service's `onMessage` asks for |
 | `event_internal_operation_duration_seconds` | Time a `failover:` connection takes to reconnect |
 

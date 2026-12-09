@@ -84,7 +84,6 @@ public class MessageReceiver implements MessageListener {
      */
     public void consume() throws JMSException {
         this.consumer.setMessageListener(this);
-        this.messageDispatcher.subscriptionStarted();
     }
 
     /**
@@ -106,7 +105,6 @@ public class MessageReceiver implements MessageListener {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        this.messageDispatcher.subscriptionStopped();
         try {
             this.consumer.setMessageListener(null);
         } catch (IllegalStateException e) {

@@ -18,7 +18,6 @@
 
 package io.ballerina.lib.activemq.listener;
 
-import io.ballerina.lib.activemq.observability.ActiveMQConnectionObserver;
 import io.ballerina.lib.activemq.observability.ActiveMQDeliveryObserverContext;
 import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
@@ -251,16 +250,6 @@ public class MessageDispatcher {
                 new ActiveMQDeliveryObserverContext(connection, session, eventSource.withHandler(handlerName),
                         autoAcknowledge, message, settled));
         return properties;
-    }
-
-    /** Counts the service as consuming, for event_links_active. */
-    void subscriptionStarted() {
-        ActiveMQConnectionObserver.subscriptionStarted(connection, eventSource);
-    }
-
-    /** Counts the service as no longer consuming. */
-    void subscriptionStopped() {
-        ActiveMQConnectionObserver.subscriptionStopped(connection, eventSource);
     }
 
     // The messages a rollback or recover of the session released or dead-lettered.

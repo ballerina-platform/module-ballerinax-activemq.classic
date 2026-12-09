@@ -39,10 +39,10 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Keeps the gauges of one broker connection: {@code event_links_active} for the connection and for each listener
- * service or pull consumer consuming on it, and {@code event_inprogress{buffered}} for its pull consumers. It also
- * times failover reconnects. The series are counted under the broker the connection was on, so that an interruption
- * lowers the series it raised and a failover to another broker counts against the new one.
+ * Keeps the gauges of one broker connection: {@code event_links_active{connection}} for the connection, and
+ * {@code event_inprogress{buffered}} for its pull consumers. It also times failover reconnects. The series are
+ * counted under the broker the connection was on, so that an interruption lowers the series it raised and a failover
+ * to another broker counts against the new one.
  *
  * @since 0.1.0
  */
@@ -56,8 +56,6 @@ public final class ActiveMQConnectionObserver implements TransportListener {
 
     private final WeakReference<ActiveMQConnection> connection;
     private final EventSource connectionSource;
-    // Listener services and pull consumers consuming on the connection, with how many of each.
-    private final Map<EventSource, Integer> subscriptions = new HashMap<>();
     private final Map<ActiveMQMessageConsumer, EventSource> bufferedConsumers = new HashMap<>();
     // The broker the gauges are counted under while the connection is up, or null while it is down.
     private ServerEndpoint countedEndpoint = null;
@@ -149,32 +147,6 @@ public final class ActiveMQConnectionObserver implements TransportListener {
     }
 
     /**
-     * Counts a listener service or pull consumer that started consuming on the connection.
-     *
-     * @param connection the connection
-     * @param source     the service or consumer
-     */
-    public static void subscriptionStarted(Connection connection, EventSource source) {
-        ActiveMQConnectionObserver observer = OBSERVERS.get(connection);
-        if (observer != null) {
-            observer.subscribe(source);
-        }
-    }
-
-    /**
-     * Lowers the count of a listener service or pull consumer that stopped consuming.
-     *
-     * @param connection the connection
-     * @param source     the service or consumer
-     */
-    public static void subscriptionStopped(Connection connection, EventSource source) {
-        ActiveMQConnectionObserver observer = OBSERVERS.get(connection);
-        if (observer != null) {
-            observer.unsubscribe(source);
-        }
-    }
-
-    /**
      * Counts a pull consumer's prefetched messages, which the client holds until {@code receive} returns them.
      *
      * @param connection the consumer's connection
@@ -228,8 +200,6 @@ public final class ActiveMQConnectionObserver implements TransportListener {
             countedEndpoint = endpoint;
             ActiveMQMetricsUtil.linksGauge(endpoint, connectionSource, ActiveMQObservabilityConstants.LINK_CONNECTION)
                     .increment();
-            subscriptions.forEach((source, count) -> ActiveMQMetricsUtil.linksGauge(endpoint, source,
-                    ActiveMQObservabilityConstants.LINK_SUBSCRIPTION).increment(count));
             bufferedConsumers.forEach((consumer, source) -> addBuffered(endpoint, source, consumer));
             if (reconnecting) {
                 recordReconnect(endpoint, ActiveMQObservabilityConstants.NONE);
@@ -252,8 +222,6 @@ public final class ActiveMQConnectionObserver implements TransportListener {
             countedEndpoint = null;
             ActiveMQMetricsUtil.linksGauge(endpoint, connectionSource, ActiveMQObservabilityConstants.LINK_CONNECTION)
                     .decrement();
-            subscriptions.forEach((source, count) -> ActiveMQMetricsUtil.linksGauge(endpoint, source,
-                    ActiveMQObservabilityConstants.LINK_SUBSCRIPTION).decrement(count));
             bufferedConsumers.forEach((consumer, source) -> removeBuffered(endpoint, source, consumer));
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to count an ActiveMQ connection as down", t);
@@ -269,35 +237,10 @@ public final class ActiveMQConnectionObserver implements TransportListener {
     private synchronized void close() {
         down(null);
         closed = true;
-        subscriptions.clear();
         bufferedConsumers.clear();
         ActiveMQConnection activeMQConnection = connection.get();
         if (activeMQConnection != null) {
             activeMQConnection.removeTransportListener(this);
-        }
-    }
-
-    private synchronized void subscribe(EventSource source) {
-        subscriptions.merge(source, 1, Integer::sum);
-        if (countedEndpoint != null) {
-            ActiveMQMetricsUtil.linksGauge(countedEndpoint, source, ActiveMQObservabilityConstants.LINK_SUBSCRIPTION)
-                    .increment();
-        }
-    }
-
-    private synchronized void unsubscribe(EventSource source) {
-        Integer count = subscriptions.get(source);
-        if (count == null) {
-            return;
-        }
-        if (count > 1) {
-            subscriptions.put(source, count - 1);
-        } else {
-            subscriptions.remove(source);
-        }
-        if (countedEndpoint != null) {
-            ActiveMQMetricsUtil.linksGauge(countedEndpoint, source, ActiveMQObservabilityConstants.LINK_SUBSCRIPTION)
-                    .decrement();
         }
     }
 
