@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledBatch;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.UnsettledMessage;
 import io.ballerina.lib.activemq.observability.ActiveMQTransactionTrace.Outcome;
@@ -26,6 +27,8 @@ import jakarta.jms.Session;
 import org.testng.annotations.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -45,10 +48,12 @@ public class ActiveMQSettlementTest {
         Session session = session();
         track(session, 6, "ID:1", 0);
         track(session, 6, "ID:2", 0);
-        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED), List.of(
+        SettledBatch batch = ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED);
+        assertEquals(batch.messages(), List.of(
                 new SettledMessage("ID:1", "accepted", "none"), new SettledMessage("ID:2", "accepted", "none")));
+        assertTrue(batch.complete());
         // Settled once: the session has nothing left to settle.
-        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages().isEmpty());
     }
 
     @Test
@@ -56,7 +61,7 @@ public class ActiveMQSettlementTest {
         Session session = session();
         track(session, 5, "ID:1", 4);
         track(session, 5, "ID:2", 5);
-        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLED_BACK), List.of(
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLED_BACK).messages(), List.of(
                 new SettledMessage("ID:1", "rejected", "redelivery_exhausted"),
                 new SettledMessage("ID:2", "rejected", "redelivery_exhausted")));
     }
@@ -67,7 +72,7 @@ public class ActiveMQSettlementTest {
         track(session, 6, "ID:1", 0);
         new ActiveMQTransactionTrace(ActiveMQObservabilityConstants.TYPE_LISTENER, true)
                 .finish(session, false, Outcome.ROLLED_BACK, null);
-        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages().isEmpty());
     }
 
     @Test
@@ -76,7 +81,7 @@ public class ActiveMQSettlementTest {
         track(session, 6, "ID:1", 0);
         new ActiveMQTransactionTrace(ActiveMQObservabilityConstants.TYPE_CLIENT, false)
                 .finish(session, true, Outcome.COMMITTED, null);
-        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).size(), 1);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages().size(), 1);
     }
 
     @Test
@@ -87,7 +92,7 @@ public class ActiveMQSettlementTest {
         assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session), List.of(
                 new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
         assertTrue(ActiveMQSettlementUtil.releaseUnsettled(session).isEmpty());
-        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages().isEmpty());
     }
 
     @Test
@@ -97,7 +102,7 @@ public class ActiveMQSettlementTest {
         track(session, 6, "ID:2", 2);
         assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session), List.of(
                 new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
-        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).isEmpty());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages().isEmpty());
     }
 
     @Test
@@ -115,7 +120,7 @@ public class ActiveMQSettlementTest {
         track(first, 6, "ID:1", 0);
         track(second, 6, "ID:2", 0);
         ActiveMQSettlementUtil.settleBlock(first, Outcome.COMMITTED);
-        assertEquals(ActiveMQSettlementUtil.settleBlock(second, Outcome.COMMITTED),
+        assertEquals(ActiveMQSettlementUtil.settleBlock(second, Outcome.COMMITTED).messages(),
                 List.of(new SettledMessage("ID:2", "accepted", "none")));
     }
 
@@ -123,7 +128,7 @@ public class ActiveMQSettlementTest {
     public void aFailedRollbackLeavesItsMessagesForTheSessionsClose() throws JMSException {
         Session session = session();
         track(session, 6, "ID:1", 0);
-        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLBACK_FAILED).isEmpty());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.ROLLBACK_FAILED).messages().isEmpty());
         assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session),
                 List.of(new SettledMessage("ID:1", "released", "none")));
     }
@@ -142,8 +147,38 @@ public class ActiveMQSettlementTest {
         track(session, 6, "ID:1", 0);
         // JMS ignores an acknowledge in a transacted session.
         ActiveMQSettlementUtil.settleAcknowledge(null, session, false);
-        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED),
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages(),
                 List.of(new SettledMessage("ID:1", "accepted", "none")));
+    }
+
+    @Test
+    public void aSettlementOfSeveralMessagesHasABatchSize() {
+        Map<String, String> tags = new HashMap<>();
+        ActiveMQTracingUtil.putBatchSize(tags, batch(3, true));
+        assertEquals(tags, Map.of("event.batch_size", "3"));
+    }
+
+    @Test
+    public void aSettlementOfOneMessageHasNoBatchSize() {
+        Map<String, String> tags = new HashMap<>();
+        ActiveMQTracingUtil.putBatchSize(tags, batch(1, true));
+        ActiveMQTracingUtil.putBatchSize(tags, SettledBatch.EMPTY);
+        assertTrue(tags.isEmpty());
+    }
+
+    @Test
+    public void aSettlementThatCoversADroppedMessageHasNoBatchSize() {
+        Map<String, String> tags = new HashMap<>();
+        ActiveMQTracingUtil.putBatchSize(tags, batch(3, false));
+        assertTrue(tags.isEmpty());
+    }
+
+    private static SettledBatch batch(int size, boolean complete) {
+        List<SettledMessage> messages = new ArrayList<>();
+        for (int i = 1; i <= size; i++) {
+            messages.add(new SettledMessage("ID:" + i, "accepted", "none"));
+        }
+        return new SettledBatch(messages, complete);
     }
 
     private static void track(Session session, int maxRedeliveries, String messageId, int redeliveryCounter) {

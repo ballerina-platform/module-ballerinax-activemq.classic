@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledBatch;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BError;
@@ -268,19 +269,22 @@ public final class ActiveMQTracingUtil {
 
     // Reports a settlement on the span of the call that made it. One that found nothing to settle has no stage or
     // outcome to report.
-    static void traceSettled(Environment environment, List<SettledMessage> settled) {
+    static void traceSettled(Environment environment, SettledBatch batch) {
         ObserverContext observerContext = tracedContext(environment);
         BSpan span = spanOf(observerContext);
+        List<SettledMessage> settled = batch.messages();
         if (span != null && !settled.isEmpty()) {
-            tagSettlement(span, settled);
+            tagSettlement(span, batch);
             linkSettled(span, settled, traceContextOfParent(observerContext));
         }
     }
 
     // One message: its outcome is the span's. Several: one settled event each, since a span has one outcome.
-    static void tagSettlement(BSpan span, List<SettledMessage> settled) {
+    static void tagSettlement(BSpan span, SettledBatch batch) {
+        List<SettledMessage> settled = batch.messages();
         Map<String, String> tags = new HashMap<>();
         tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.STAGE_SETTLED);
+        putBatchSize(tags, batch);
         if (settled.size() == 1) {
             SettledMessage message = settled.get(0);
             tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, message.outcome());
@@ -292,6 +296,14 @@ public final class ActiveMQTracingUtil {
             settled.forEach(message -> addSettledEvent(span, message));
         }
         span.addTags(tags);
+    }
+
+    // How many messages one call settled, when it settled several. Left out when the session dropped a message at the
+    // tracking limit: the call settled that one too, so the count would be wrong.
+    static void putBatchSize(Map<String, String> tags, SettledBatch batch) {
+        if (batch.messages().size() > 1 && batch.complete()) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_BATCH_SIZE, String.valueOf(batch.messages().size()));
+        }
     }
 
     // A span has one parent but many links, so a settlement links to each message it settles. No link to the handler

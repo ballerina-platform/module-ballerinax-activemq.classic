@@ -86,6 +86,18 @@ public final class ActiveMQSettlementUtil {
         }
     }
 
+    /**
+     * The messages one settlement settled.
+     *
+     * @param messages the settled messages, in the order they were received
+     * @param complete false when the session dropped a message at the tracking limit since its last settlement: the
+     *                 settlement settled that message too, so {@code messages} doesn't count all it settled
+     */
+    record SettledBatch(List<SettledMessage> messages, boolean complete) {
+
+        static final SettledBatch EMPTY = new SettledBatch(List.of(), true);
+    }
+
     // A message its session hasn't settled yet, with the trace context its settlement links to.
     record UnsettledMessage(String messageId, int redeliveryCounter, String destinationName,
                             Map<String, String> linkContext) {
@@ -173,8 +185,8 @@ public final class ActiveMQSettlementUtil {
         if (!isClientAcknowledge(session)) {
             return;
         }
-        settle(environment, session,
-                deliveries -> settled(deliveries, failed, ActiveMQObservabilityConstants.REASON_ACK_FAILED));
+        settle(environment, session, (unsettled, maxRedeliveries) ->
+                settledAs(unsettled, failed, ActiveMQObservabilityConstants.REASON_ACK_FAILED));
     }
 
     /**
@@ -185,8 +197,8 @@ public final class ActiveMQSettlementUtil {
      * @param failed      whether the commit failed, which releases the messages for redelivery
      */
     public static void settleCommit(Environment environment, Session session, boolean failed) {
-        settle(environment, session,
-                deliveries -> settled(deliveries, failed, ActiveMQObservabilityConstants.REASON_COMMIT_FAILED));
+        settle(environment, session, (unsettled, maxRedeliveries) ->
+                settledAs(unsettled, failed, ActiveMQObservabilityConstants.REASON_COMMIT_FAILED));
     }
 
     /**
@@ -197,8 +209,8 @@ public final class ActiveMQSettlementUtil {
      * @param session     the rolled back session
      */
     public static void settleRollback(Environment environment, Session session) {
-        settle(environment, session, deliveries -> rolledBack(deliveries.settleAll(),
-                deliveries.maxRedeliveries(), null, ActiveMQObservabilityConstants.NONE));
+        settle(environment, session, (unsettled, maxRedeliveries) ->
+                rolledBack(unsettled, maxRedeliveries, null, ActiveMQObservabilityConstants.NONE));
     }
 
     /**
@@ -278,16 +290,16 @@ public final class ActiveMQSettlementUtil {
     }
 
     // The messages a transaction block's commit or rollback settled for one session.
-    static List<SettledMessage> settleBlock(Session session, ActiveMQTransactionTrace.Outcome outcome)
-            throws JMSException {
+    static SettledBatch settleBlock(Session session, ActiveMQTransactionTrace.Outcome outcome) throws JMSException {
         Deliveries deliveries = DELIVERIES.get(session);
         if (deliveries == null || outcome == ActiveMQTransactionTrace.Outcome.ROLLBACK_FAILED) {
             // A failed rollback hasn't handed the messages back: the session's close releases them.
-            return List.of();
+            return SettledBatch.EMPTY;
         }
-        List<SettledMessage> settled = settledByBlock(deliveries.settleAll(), deliveries.maxRedeliveries(), outcome);
+        Deliveries.Taken taken = deliveries.takeAll();
+        List<SettledMessage> settled = settledByBlock(taken.messages(), deliveries.maxRedeliveries(), outcome);
         ActiveMQMetricsUtil.recordSettled(connectionOf(session), deliveries.source(), settled);
-        return settled;
+        return new SettledBatch(settled, taken.complete());
     }
 
     // A closed session has already released what it tracked.
@@ -312,10 +324,6 @@ public final class ActiveMQSettlementUtil {
             case ROLLED_BACK -> rolledBack(unsettled, maxRedeliveries, null, ActiveMQObservabilityConstants.NONE);
             case ROLLBACK_FAILED -> List.of();
         };
-    }
-
-    private static List<SettledMessage> settled(Deliveries deliveries, boolean failed, String failureReason) {
-        return settledAs(deliveries.settleAll(), failed, failureReason);
     }
 
     private static List<SettledMessage> settledAs(List<UnsettledMessage> unsettled, boolean failed,
@@ -369,18 +377,19 @@ public final class ActiveMQSettlementUtil {
                 // The session tracks nothing: it is in an auto mode, or observability is off.
                 return;
             }
-            List<SettledMessage> settled = settlement.settle(deliveries);
+            Deliveries.Taken taken = deliveries.takeAll();
+            List<SettledMessage> settled = settlement.settle(taken.messages(), deliveries.maxRedeliveries());
             ActiveMQMetricsUtil.recordSettled(connectionOf(session), deliveries.source(), settled);
-            ActiveMQTracingUtil.traceSettled(environment, settled);
+            ActiveMQTracingUtil.traceSettled(environment, new SettledBatch(settled, taken.complete()));
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to settle ActiveMQ messages", t);
         }
     }
 
-    // How a call settles a session's tracked messages.
+    // How a call settles the messages it took from its session, in the order they were received.
     @FunctionalInterface
     private interface Settlement {
-        List<SettledMessage> settle(Deliveries deliveries) throws JMSException;
+        List<SettledMessage> settle(List<UnsettledMessage> unsettled, int maxRedeliveries) throws JMSException;
     }
 
     // ActiveMQ hands back what a session had in progress when its transport fails (a failover reconnect included),
@@ -453,9 +462,18 @@ public final class ActiveMQSettlementUtil {
      * The unsettled messages of one session, by message ID in the order they arrived. A JMS acknowledge, commit or
      * rollback settles all of them, so only the whole list is taken. It is bounded, dropping the oldest, so that a
      * session that never settles can't grow it without limit. A dropped message leaves the in-flight gauge and isn't
-     * counted when it settles. Once closed, it tracks nothing more.
+     * counted when it settles, and the settlement that settles it isn't complete. Once closed, it tracks nothing more.
      */
     static final class Deliveries {
+
+        /**
+         * The messages a settlement took.
+         *
+         * @param messages the messages, in the order they were received
+         * @param complete false when a message was dropped since the last settlement
+         */
+        record Taken(List<UnsettledMessage> messages, boolean complete) {
+        }
 
         private final Map<String, UnsettledMessage> messages = new LinkedHashMap<>();
         private final int maxRedeliveries;
@@ -464,6 +482,8 @@ public final class ActiveMQSettlementUtil {
         // the number of messages tracked here; null without metrics.
         private final ServerEndpoint endpoint;
         private final Gauge inflight;
+        // Whether a message was dropped at the tracking limit since the last settlement.
+        private boolean dropped = false;
         private boolean closed = false;
 
         Deliveries(int maxRedeliveries, EventSource source, ServerEndpoint endpoint, Gauge inflight) {
@@ -491,6 +511,7 @@ public final class ActiveMQSettlementUtil {
                 oldest.next();
                 oldest.remove();
                 added--;
+                dropped = true;
             }
             adjustInflight(added);
         }
@@ -500,11 +521,19 @@ public final class ActiveMQSettlementUtil {
             messages.computeIfPresent(messageId, (id, message) -> message.linkedTo(linkContext));
         }
 
+        // Every settlement of the session settles the messages dropped before it, so it clears the flag.
         synchronized List<UnsettledMessage> settleAll() {
             List<UnsettledMessage> settled = new ArrayList<>(messages.values());
             messages.clear();
+            dropped = false;
             adjustInflight(-settled.size());
             return settled;
+        }
+
+        // Settles everything, and says whether that is every message the settlement covers.
+        synchronized Taken takeAll() {
+            boolean complete = !dropped;
+            return new Taken(settleAll(), complete);
         }
 
         // Settles everything and stops tracking, so that a message tracked while its session closes isn't left in

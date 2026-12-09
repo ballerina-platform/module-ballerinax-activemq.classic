@@ -64,6 +64,8 @@ public final class ActiveMQObservabilityConstants {
     static final String TAG_EVENT_KEY = "event.key";
     static final String TAG_EVENT_CREATED = "event.created";
     static final String TAG_EVENT_REDELIVERY_COUNT = "event.redelivery_count";
+    // The number of messages one acknowledge, commit or rollback settled.
+    static final String TAG_EVENT_BATCH_SIZE = "event.batch_size";
 
     // The value of a tag that has nothing to report, so that every series of a metric has the same keys.
     public static final String NONE = "none";

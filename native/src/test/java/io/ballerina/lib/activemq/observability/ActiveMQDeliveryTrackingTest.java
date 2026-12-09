@@ -63,6 +63,31 @@ public class ActiveMQDeliveryTrackingTest {
         assertEquals(settled.get(limit - 1).messageId(), "ID:" + (limit + 4));
     }
 
+    @Test
+    public void aSettlementIsCompleteWhenNothingWasDropped() {
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), ServerEndpoint.UNKNOWN, null);
+        deliveries.track(unsettled("ID:1", 0));
+        deliveries.track(unsettled("ID:2", 0));
+        Deliveries.Taken taken = deliveries.takeAll();
+        assertEquals(taken.messages().size(), 2);
+        assertTrue(taken.complete());
+    }
+
+    @Test
+    public void aSettlementAfterADropIsIncompleteAndTheNextIsComplete() {
+        Deliveries deliveries = new Deliveries(6, EventSource.client(null), ServerEndpoint.UNKNOWN, null);
+        int limit = ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES;
+        for (int i = 0; i < limit + 1; i++) {
+            deliveries.track(unsettled("ID:" + i, 0));
+        }
+        Deliveries.Taken taken = deliveries.takeAll();
+        assertEquals(taken.messages().size(), limit);
+        assertFalse(taken.complete());
+        // That settlement also settled the dropped message, so the next one counts everything it settles.
+        deliveries.track(unsettled("ID:next", 0));
+        assertTrue(deliveries.takeAll().complete());
+    }
+
     @DataProvider
     public Object[][] rollbacks() {
         return new Object[][] {

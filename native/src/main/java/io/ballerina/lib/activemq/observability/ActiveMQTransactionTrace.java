@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.observability;
 
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledBatch;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
 import io.ballerina.lib.activemq.util.ModuleUtils;
 import io.ballerina.runtime.api.Environment;
@@ -150,7 +151,7 @@ public final class ActiveMQTransactionTrace {
                 pendingSends.forEach((source, sends) ->
                         ActiveMQMetricsUtil.recordPublished(connection, source, sends[0], sends[1], publishError));
             }
-            List<SettledMessage> settled = receives ? ActiveMQSettlementUtil.settleBlock(session, outcome) : List.of();
+            SettledBatch settled = receives ? ActiveMQSettlementUtil.settleBlock(session, outcome) : SettledBatch.EMPTY;
             if (started && ObserveUtils.isTracingEnabled()) {
                 traceEnd(session, commitRequested, outcome, failure, settled);
             }
@@ -166,7 +167,7 @@ public final class ActiveMQTransactionTrace {
     }
 
     private void traceEnd(Session session, boolean commitRequested, Outcome outcome, BError failure,
-                          List<SettledMessage> settled) {
+                          SettledBatch batch) {
         String action = commitRequested ? ActiveMQObservabilityConstants.ACTION_COMMIT
                 : ActiveMQObservabilityConstants.ACTION_ROLLBACK;
         String service = serviceName != null ? serviceName : ActiveMQObservabilityConstants.MODULE_ACTIVEMQ;
@@ -180,9 +181,13 @@ public final class ActiveMQTransactionTrace {
         tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
                 ActiveMQObservabilityUtil.errorType(failed ? failure : null));
         tags.putAll(transactionTags(outcome));
+        if (receives) {
+            ActiveMQTracingUtil.putBatchSize(tags, batch);
+        }
         span.addTags(tags);
         if (receives) {
             // Each message's own outcome is an event: the span's outcome is the transaction's.
+            List<SettledMessage> settled = batch.messages();
             settled.forEach(message -> ActiveMQTracingUtil.addSettledEvent(span, message));
             ActiveMQTracingUtil.linkSettled(span, settled,
                     parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders());
