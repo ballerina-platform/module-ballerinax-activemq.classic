@@ -159,14 +159,15 @@ public final class Actions {
         try {
             synchronized (state.sessionLock) {
                 jmsMsg = blockingReceive.run(state);
-                // Under the lock, so that an acknowledge or commit can't settle the message before it is tracked.
+                // Under the lock, so that an acknowledge or commit can't settle the message before it is tracked
+                // and linked to this receive's span.
                 if (jmsMsg != null && !state.autoAcknowledge) {
                     ActiveMQSettlementUtil.trackDelivery(state.session, state.consumer, state.eventSource, jmsMsg);
                 }
+                // Before binding: a message that can't be bound has still been taken from the broker.
+                ActiveMQTracingUtil.traceReceive(environment, state.session, state.destination, jmsMsg,
+                        state.autoAcknowledge);
             }
-            // Before binding: a message that can't be bound has still been taken from the broker.
-            ActiveMQTracingUtil.traceReceive(environment, state.session, state.destination, jmsMsg,
-                    state.autoAcknowledge);
             if (jmsMsg == null) {
                 return null;
             }
@@ -219,16 +220,39 @@ public final class Actions {
         if (!(nativeMessage instanceof Message jmsMsg)) {
             return null;
         }
-        Object nativeState = message.getNativeData(NATIVE_STATE);
-        if (nativeState instanceof ConsumerState state) {
-            synchronized (state.sessionLock) {
-                return doAcknowledge(environment, state.session, jmsMsg);
-            }
+        if (isPulled(message)) {
+            return acknowledgePulled(environment, message);
         }
         // Received by a listener service.
         Session receivingSession = message.getNativeData(MessageMapper.NATIVE_SESSION) instanceof Session session
                 ? session : null;
         return doAcknowledge(environment, receivingSession, jmsMsg);
+    }
+
+    /**
+     * Whether a message was received by a {@code MessageConsumer}.
+     *
+     * @param message the Ballerina message record
+     * @return true if a pull consumer received it
+     */
+    public static boolean isPulled(BMap<BString, Object> message) {
+        return message.getNativeData(NATIVE_STATE) instanceof ConsumerState;
+    }
+
+    /**
+     * Acknowledges a message a {@code MessageConsumer} received, under that consumer's session lock, whichever
+     * object the acknowledge is called on: a receive running at the same time is then never settled with it.
+     *
+     * @param environment the environment of the call
+     * @param message     a message for which {@link #isPulled} is true
+     * @return null on success, BError on failure
+     */
+    public static Object acknowledgePulled(Environment environment, BMap<BString, Object> message) {
+        ConsumerState state = (ConsumerState) message.getNativeData(NATIVE_STATE);
+        Message jmsMsg = (Message) message.getNativeData(MessageMapper.NATIVE_MESSAGE);
+        synchronized (state.sessionLock) {
+            return doAcknowledge(environment, state.session, jmsMsg);
+        }
     }
 
     // The session is the one that received the message, whose messages the acknowledge settles; null if unknown.

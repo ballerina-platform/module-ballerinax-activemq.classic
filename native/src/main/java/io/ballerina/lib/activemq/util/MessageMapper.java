@@ -191,7 +191,8 @@ public class MessageMapper {
         while (propNames.hasMoreElements()) {
             String name = (String) propNames.nextElement();
             if (ActiveMQObservabilityUtil.isTraceContextProperty(name)) {
-                // Connector data, not the user's.
+                // traceparent, tracestate and baggage are reserved regardless of who wrote them: forwarding a
+                // received message must not carry its stale trace context on.
                 continue;
             }
             Object value = message.getObjectProperty(name);

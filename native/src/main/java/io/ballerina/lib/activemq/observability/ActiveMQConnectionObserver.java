@@ -115,6 +115,11 @@ public final class ActiveMQConnectionObserver implements TransportListener {
                 return created;
             });
             observer.up();
+            // A stop that closed the connection while this start ran may have had no observer to lower yet. A stop
+            // still closing it lowers the observer itself once the connection is closed.
+            if (activeMQConnection.isClosed()) {
+                connectionClosed(connection);
+            }
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to observe an ActiveMQ connection", t);
         }

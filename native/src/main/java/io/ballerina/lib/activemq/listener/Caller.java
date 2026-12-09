@@ -123,6 +123,11 @@ public class Caller {
             }
             return transactionContext.joinCurrentTransaction(environment);
         }
+        if (io.ballerina.lib.activemq.consumer.Actions.isPulled(message)) {
+            // A MessageConsumer received it: acknowledged under that consumer's session lock, as its own
+            // acknowledge is.
+            return io.ballerina.lib.activemq.consumer.Actions.acknowledgePulled(environment, message);
+        }
         // The acknowledge settles the messages of the session that received the message, which may not be this
         // service's.
         Session receivingSession = message.getNativeData(MessageMapper.NATIVE_SESSION) instanceof Session session

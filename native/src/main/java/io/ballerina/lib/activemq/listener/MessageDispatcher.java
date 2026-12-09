@@ -134,7 +134,9 @@ public class MessageDispatcher {
         BError panic = null;
         try {
             boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
-            Object[] params = createOnMessageParams(message);
+            // Without observability the strand needs no properties, so the arguments are built on this thread.
+            Object[] params = ObserveUtils.isObservabilityEnabled() ? createOnMessageParams(message)
+                    : getOnMessageParams(message);
             StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, deliveryProperties(message));
             // In the auto modes the session settles the message once onMessage ends; until then it is in flight.
             Gauge inflight = autoAcknowledge ? ActiveMQMetricsUtil.handlerStarted(connection, eventSource) : null;
@@ -202,10 +204,10 @@ public class MessageDispatcher {
     }
 
     /**
-     * Creates the onMessage arguments on another thread, so that onMessage is the first Ballerina call on the
-     * delivery thread: building the message record runs its default values, which would give the delivery thread a
-     * strand without the properties of {@link #deliveryProperties}. The delivery thread waits, so the message isn't
-     * read by two threads at once.
+     * With observability on, creates the onMessage arguments on another thread, so that onMessage is the first
+     * Ballerina call on the delivery thread: building the message record runs its default values, which would give
+     * the delivery thread a strand without the properties of {@link #deliveryProperties}. The delivery thread waits,
+     * so the message isn't read by two threads at once.
      */
     private Object[] createOnMessageParams(Message message) throws JMSException {
         CompletableFuture<Object[]> created = new CompletableFuture<>();
