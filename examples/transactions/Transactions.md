@@ -37,7 +37,8 @@ Shipment queued: SHIP ORD-1002
 
 * A transacted producer can only send inside a `transaction` block.
 * The commit isn't atomic. The block commits its sessions one after another, senders first, so if
-  the receive's commit fails after the send's has succeeded, the shipment is sent and the order is
-  delivered again. It isn't atomic with a database or another broker either, so make the work safe
+  the receive's commit fails after the send's has succeeded, the shipment is sent and the order goes
+  back to its queue, so it may be delivered and shipped again, depending on the redelivery policy.
+  The example exits on a commit error rather than retrying. It isn't atomic with a database or another broker either, so make the work safe
   to repeat. See the [Transactions](../../README.md#7-transactions) section of the main
   README for the full rules.
