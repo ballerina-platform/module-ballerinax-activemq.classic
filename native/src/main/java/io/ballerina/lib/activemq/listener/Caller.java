@@ -107,6 +107,11 @@ public class Caller {
     }
 
     private static Object doAcknowledge(Environment environment, BObject caller, BMap<BString, Object> message) {
+        Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
+        if (Objects.isNull(nativeMessage)) {
+            // A record no consumer received has nothing to settle, inside a transaction block or not.
+            return null;
+        }
         // Must run on the calling strand.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
             SessionTransactionContext transactionContext =
@@ -116,8 +121,7 @@ public class Caller {
                         + "session isn't transacted. Use `sessionAckMode: SESSION_TRANSACTED` to acknowledge in "
                         + "a transaction.");
             }
-            if (message.getNativeData(MessageMapper.NATIVE_MESSAGE) != null
-                    && message.getNativeData(NATIVE_TRANSACTION_CONTEXT) != transactionContext) {
+            if (message.getNativeData(NATIVE_TRANSACTION_CONTEXT) != transactionContext) {
                 return createError(ACTIVEMQ_ERROR, "Cannot acknowledge a message that another service or consumer "
                         + "received.");
             }
@@ -133,11 +137,8 @@ public class Caller {
         Session receivingSession = message.getNativeData(MessageMapper.NATIVE_SESSION) instanceof Session session
                 ? session : null;
         try {
-            Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
-            if (Objects.nonNull(nativeMessage)) {
-                ((Message) nativeMessage).acknowledge();
-                ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, false);
-            }
+            ((Message) nativeMessage).acknowledge();
+            ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, false);
         } catch (JMSException exception) {
             ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, true);
             return createError(ACTIVEMQ_ERROR,
