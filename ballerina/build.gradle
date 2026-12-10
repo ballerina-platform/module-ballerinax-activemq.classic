@@ -54,7 +54,9 @@ def stripBallerinaExtensionVersion(String extVersion) {
 ballerina {
     packageOrganization = packageOrg
     module = packageName
-    testCoverageParam = "--code-coverage --coverage-format=xml"
+    // Includes the connector's Java classes. Listing packages replaces the default set, so the Ballerina module
+    // (org ballerinax) is listed too.
+    testCoverageParam = "--code-coverage --coverage-format=xml --includes=io.ballerina.lib.activemq.*:ballerinax.*"
     connector = true
     platform = "java21"
 }
