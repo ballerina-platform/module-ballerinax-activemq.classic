@@ -311,15 +311,13 @@ public type ProducerConfiguration record {|
 
 | Field | Description |
 |---|---|
-| `transacted` | Sends within a local transaction that requires `commit` or `rollback`. |
+| `transacted` | Sends as part of a Ballerina `transaction` block: the messages are delivered when the block commits and discarded when it rolls back. Sending outside a block returns an error. |
 | `destination` | Default destination, used when `send` is called without one. |
 
 | Function | Description |
 |---|---|
 | `init(string url, *ProducerConfiguration configurations) returns Error?` | Connects to the broker. |
 | `send(Message message, Destination? destination = ()) returns Error?` | Sends a message. The `destination` argument overrides the default. An error is returned if neither is available. |
-| `'commit() returns Error?` | Delivers all messages sent since the last commit or rollback. Valid only with `transacted: true`. |
-| `'rollback() returns Error?` | Discards all messages sent since the last commit. Valid only with `transacted: true`. |
 | `close() returns Error?` | Closes the producer and its connection. Uncommitted messages are discarded. |
 
 `close` can be called more than once. Any other call after `close` returns an error. Session operations on one producer are serialized, so it can be shared between strands.
@@ -349,9 +347,11 @@ public type ConsumerConfiguration record {|
 | `receive(int timeoutMs = 5000, typedesc<Message> T = <>) returns T\|Error?` | Waits for a message for up to `timeoutMs` milliseconds, and returns `()` on timeout. A negative timeout returns an error. A timeout of `0` waits indefinitely. |
 | `receiveNoWait(typedesc<Message> T = <>) returns T\|Error?` | Returns a message if one is immediately available, otherwise `()`. |
 | `acknowledge(Message message) returns Error?` | Acknowledges the message and every earlier message received by the session. Meaningful only with `CLIENT_ACKNOWLEDGE`. It has no effect on a message that wasn't received from the connector. |
-| `'commit() returns Error?` | Commits all messages received since the last commit or rollback. Valid only with `SESSION_TRANSACTED`. |
-| `'rollback() returns Error?` | Rolls back those messages, making them available for redelivery. Valid only with `SESSION_TRANSACTED`. |
+| `'commit() returns Error?` | Commits all messages received since the last commit or rollback. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
+| `'rollback() returns Error?` | Rolls back those messages, making them available for redelivery. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
 | `close() returns Error?` | Closes the consumer and its connection. |
+
+With `SESSION_TRANSACTED`, a `receive` or `acknowledge` inside a Ballerina `transaction` block joins the consumer's session to the block, and the block's commit or rollback settles everything the session has received since its last commit or rollback.
 
 `close` can be called more than once. After `close`, `receive`, `receiveNoWait`, `'commit` and `'rollback` return an error, but `acknowledge` doesn't check whether the consumer is closed. A `receive` that is already waiting when `close` is called can return `()`. Session operations are serialized, so a `commit` or `rollback` from another strand waits for a `receive` in progress to return.
 
@@ -421,8 +421,10 @@ The message parameter may only narrow `payload`, which follows the rules in [Rec
 | Function | Description |
 |---|---|
 | `acknowledge(Message message) returns Error?` | Acknowledges the message and every earlier message received by the session. Meaningful only with `CLIENT_ACKNOWLEDGE`. |
-| `'commit() returns Error?` | Commits the session's transaction. Valid only with `SESSION_TRANSACTED`. |
-| `'rollback() returns Error?` | Rolls back the session's transaction. Rolled-back messages are redelivered according to the redelivery policy. Valid only with `SESSION_TRANSACTED`. |
+| `'commit() returns Error?` | Commits the session's transaction. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
+| `'rollback() returns Error?` | Rolls back the session's transaction. Rolled-back messages are redelivered according to the redelivery policy. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
+
+With `SESSION_TRANSACTED`, an `acknowledge` inside a Ballerina `transaction` block joins the service's session to the block; nothing is settled until the block commits.
 
 ### 7.5. Message Dispatch and Failure Handling
 
@@ -431,11 +433,11 @@ Each service has its own session and receives messages one at a time, in order. 
 | Situation | Effect on the message | Notification |
 |---|---|---|
 | `onMessage` returns normally | Handled according to the acknowledgement mode. | None. |
-| `onMessage` returns an error | In `AUTO_ACKNOWLEDGE` mode, and in `DUPS_OK_ACKNOWLEDGE` mode on a queue, handed back for redelivery and dead-lettered once the redelivery policy is exhausted. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, not redelivered. In `CLIENT_ACKNOWLEDGE` and `SESSION_TRANSACTED` modes, left for the service to settle through the `Caller`. | `onError` is called on every attempt. |
-| `onMessage` panics | Not rolled back or redelivered by the connector. | Printed to standard error. |
+| `onMessage` returns an error | In `AUTO_ACKNOWLEDGE` mode, and in `DUPS_OK_ACKNOWLEDGE` mode on a queue, handed back for redelivery and dead-lettered once the redelivery policy is exhausted. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, not redelivered. In `SESSION_TRANSACTED` mode, the session's unsettled messages are rolled back and redelivered. In `CLIENT_ACKNOWLEDGE` mode, left for the service to settle through the `Caller`. | `onError` is called on every attempt. |
+| `onMessage` panics | In `SESSION_TRANSACTED` mode, the session's unsettled messages are rolled back and redelivered. In other modes, not rolled back or redelivered by the connector. | Printed to standard error. |
 | The payload can't be bound to the declared type | Handed back for redelivery in every acknowledgement mode, except on a topic in `DUPS_OK_ACKNOWLEDGE` mode, where it isn't redelivered. Once the redelivery policy is exhausted, it's handled by the broker's dead-letter policy, as described in [Redelivery Policy](#25-redelivery-policy). | `onError` is called on every attempt. |
 
-In `SESSION_TRANSACTED` mode, call `caller->'rollback()` to retry after a business failure.
+In `SESSION_TRANSACTED` mode, a message that was already committed stays settled if `onMessage` fails afterwards. If `onMessage` returns normally without settling a message, for example after catching an error, call `caller->'rollback()` to retry it; otherwise the next commit acknowledges it.
 
 Handing back a message works as follows. After a binding failure, `SESSION_TRANSACTED` rolls back the transaction and `CLIENT_ACKNOWLEDGE` recovers the session, so other uncommitted or unacknowledged messages in the session are also redelivered. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes, the ActiveMQ client performs the redelivery. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, the ActiveMQ client doesn't track delivered messages, so a message that is handed back isn't redelivered or dead-lettered; use `AUTO_ACKNOWLEDGE` for a topic service that needs redelivery. By default, later messages for that service wait while a redelivery delay is pending; the ActiveMQ `nonBlockingRedelivery` connection property, set through `properties`, changes this.
 
@@ -448,7 +450,7 @@ If the service has no `onError` method, the error is printed to standard error. 
 | `AUTO_ACKNOWLEDGE` | The session acknowledges each message automatically when `receive` returns or `onMessage` returns normally. If `onMessage` returns an error, the message is redelivered instead. |
 | `CLIENT_ACKNOWLEDGE` | The application calls `acknowledge`. Acknowledging a message also acknowledges every earlier message received by the session. |
 | `DUPS_OK_ACKNOWLEDGE` | The session acknowledges lazily, which can deliver duplicates after a failure. As with `AUTO_ACKNOWLEDGE`, a message whose `onMessage` returns an error is redelivered, except on a topic, where ActiveMQ doesn't redeliver it. |
-| `SESSION_TRANSACTED` | Messages are grouped into a local transaction that the application ends with `commit` or `rollback`. |
+| `SESSION_TRANSACTED` | Messages are grouped into a local transaction, ended by a Ballerina `transaction` block or, outside a block, by `'commit()` or `'rollback()`. |
 
 ## 9. Errors
 
@@ -475,9 +477,11 @@ public function main() returns error? {
         destination = {queueName: "orders"}
     );
 
-    check producer->send({payload: "order-1", persistent: true, priority: 7});
-    check producer->send({payload: "order-2", properties: {"region": "APAC"}});
-    check producer->'commit();
+    transaction {
+        check producer->send({payload: "order-1", persistent: true, priority: 7});
+        check producer->send({payload: "order-2", properties: {"region": "APAC"}});
+        check commit;
+    }
     check producer->close();
 }
 ```

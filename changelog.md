@@ -8,14 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added an `examples/` directory with three runnable examples: sending to a queue, pull-receiving
-  from a queue, and consuming via a `Listener`/`Service`.
+- Added an `examples/` directory with four runnable examples: sending to a queue, pull-receiving
+  from a queue, consuming via a `Listener`/`Service`, and sending and receiving in `transaction` blocks.
 - Extended typed payload data binding to `Listener`/`Service`'s `onMessage`: its parameter can now
   narrow `Message`'s `payload` field to a specific type (e.g.
   `record {|*classic:Message; string payload;|}`), the same way `MessageConsumer.receive()`
   already worked. A plain `classic:Message` parameter keeps its existing behavior unchanged. A
   payload that can't be converted to the requested type is routed to `onError` instead of being
   silently dropped.
+- Added support for Ballerina `transaction` blocks in producers (`transacted: true`), and in consumers and
+  `Listener` services (`SESSION_TRANSACTED`).
 
 ### Changed
 - Moved the test-only `TestProducer` native helper out of the released `activemq.classic-native` jar into a

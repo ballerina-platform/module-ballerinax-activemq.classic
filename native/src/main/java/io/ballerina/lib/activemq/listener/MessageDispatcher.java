@@ -20,6 +20,7 @@ package io.ballerina.lib.activemq.listener;
 
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.MessageMapper;
+import io.ballerina.lib.activemq.util.SessionTransactionContext;
 import io.ballerina.runtime.api.Runtime;
 import io.ballerina.runtime.api.concurrent.StrandMetadata;
 import io.ballerina.runtime.api.creators.ValueCreator;
@@ -30,7 +31,9 @@ import io.ballerina.runtime.api.types.Type;
 import io.ballerina.runtime.api.types.TypeTags;
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.values.BError;
+import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
+import io.ballerina.runtime.api.values.BString;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.Session;
@@ -38,7 +41,8 @@ import jakarta.jms.Session;
 import java.io.PrintStream;
 import java.util.Optional;
 
-import static io.ballerina.lib.activemq.listener.Caller.NATIVE_SESSION;
+import static io.ballerina.lib.activemq.listener.Caller.NATIVE_TRANSACTION_CONTEXT;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.BCALLER_NAME;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_ERROR_METHOD;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_MESSAGE_METHOD;
@@ -52,6 +56,7 @@ public class MessageDispatcher {
     private final Runtime ballerinaRuntime;
     private final Service nativeService;
     private final Session session;
+    private final SessionTransactionContext transactionContext;
     private final boolean autoAcknowledged;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
@@ -67,6 +72,8 @@ public class MessageDispatcher {
         this.ballerinaRuntime = ballerinaRuntime;
         this.nativeService = nativeService;
         this.session = session;
+        this.transactionContext = sessionAckMode == Session.SESSION_TRANSACTED
+                ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
         // In CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED sessions the service settles messages through the Caller.
         this.autoAcknowledged = sessionAckMode == Session.AUTO_ACKNOWLEDGE
                 || sessionAckMode == Session.DUPS_OK_ACKNOWLEDGE;
@@ -78,8 +85,9 @@ public class MessageDispatcher {
     }
 
     /**
-     * Dispatches a JMS message to onMessage. A returned error goes to onError and, in auto-acknowledge
-     * sessions, hands the message back for redelivery. A panic is only logged.
+     * Dispatches a message to onMessage. A returned error goes to onError and a panic is logged. A transacted
+     * session is rolled back in both cases; an auto-acknowledge session hands back a message whose onMessage
+     * returned an error.
      */
     public void onMessage(Message message) {
         try {
@@ -89,6 +97,7 @@ public class MessageDispatcher {
             Object result = ballerinaRuntime.callMethod(
                     nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
             if (result instanceof BError bError) {
+                rollbackFailedDelivery();
                 onError(bError);
                 if (autoAcknowledged) {
                     // JMS acknowledges once this method returns normally, which would lose the message.
@@ -99,6 +108,7 @@ public class MessageDispatcher {
                 }
             }
         } catch (BError bError) {
+            rollbackFailedDelivery();
             bError.printStackTrace();
         } catch (JMSException | ActiveMQDatabindingException e) {
             undoDelivery();
@@ -113,12 +123,23 @@ public class MessageDispatcher {
      * sessions the next commit/acknowledge would otherwise remove it.
      */
     private void undoDelivery() {
+        rollbackFailedDelivery();
         try {
-            if (session.getTransacted()) {
-                session.rollback();
-            } else if (session.getAcknowledgeMode() == Session.CLIENT_ACKNOWLEDGE) {
+            if (session.getAcknowledgeMode() == Session.CLIENT_ACKNOWLEDGE) {
                 session.recover();
             }
+        } catch (JMSException e) {
+            ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());
+        }
+    }
+
+    /** Rolls back a transacted session after onMessage fails, so the next commit doesn't acknowledge the message. */
+    private void rollbackFailedDelivery() {
+        if (transactionContext == null) {
+            return;
+        }
+        try {
+            transactionContext.rollbackUnsettled();
         } catch (JMSException e) {
             ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());
         }
@@ -151,7 +172,12 @@ public class MessageDispatcher {
                     args[idx++] = getCaller();
                     break;
                 case TypeTags.RECORD_TYPE_TAG:
-                    args[idx++] = MessageMapper.toBallerinaMessage(message, (RecordType) referredType);
+                    BMap<BString, Object> bMessage =
+                            MessageMapper.toBallerinaMessage(message, (RecordType) referredType);
+                    if (transactionContext != null) {
+                        bMessage.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
+                    }
+                    args[idx++] = bMessage;
                     break;
                 default:
                     throw new IllegalStateException("Unsupported parameter type: " + referredType);
@@ -162,13 +188,15 @@ public class MessageDispatcher {
     }
 
     /**
-     * Creates a Ballerina Caller object with the JMS session attached as native data.
+     * Creates a Ballerina Caller object with its transaction context attached as native data.
      *
      * @return the Ballerina Caller object
      */
     private BObject getCaller() {
         BObject caller = ValueCreator.createObjectValue(getModule(), BCALLER_NAME);
-        caller.addNativeData(NATIVE_SESSION, session);
+        if (transactionContext != null) {
+            caller.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
+        }
         return caller;
     }
 
@@ -189,7 +217,7 @@ public class MessageDispatcher {
                     return;
                 }
                 String message = t.getMessage() != null ? t.getMessage() : "Failed to fetch the message";
-                BError error = createError("Error", message, t);
+                BError error = createError(ACTIVEMQ_ERROR, message, t);
                 boolean isConcurrentSafe = nativeService.isOnErrorMethodIsolated();
                 StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, null);
                 Object result = ballerinaRuntime.callMethod(
