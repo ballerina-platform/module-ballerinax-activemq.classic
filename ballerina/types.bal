@@ -168,76 +168,65 @@ public type CertKey record {|
     string keyPassword?;
 |};
 
-# Represents a message sent to or received from an ActiveMQ broker.
+# The message settings that a sender can set.
 #
-# + messageId - Unique identifier assigned to the message by the JMS provider. Ignored on send
-# + timestamp - The time when the message was handed to the provider to be sent (in milliseconds
-#               since epoch). Ignored on send
-# + correlationId - Optional identifier used to correlate this message with another (typically used
-#                   in request-reply patterns)
+# + correlationId - Identifier used to correlate this message with another
 # + replyTo - Queue or topic where replies should be sent
-# + destination - Queue or topic where the message was sent. Ignored on send; pass the destination
-#                 to `MessageProducer.send` or configure a default on the producer
-# + persistent - Message delivery mode: true for persistent (survives broker restarts), false for
-#                non-persistent (faster but may be lost on broker failure)
-# + redelivered - Indicates whether this message is being redelivered after a previous delivery
-#                 attempt failed. Ignored on send
-# + 'type - Message type identifier string (provider-specific or application-defined) used for
-#           message classification and filtering
+# + persistent - `true` to survive broker restarts, `false` to send faster without persistence
+# + 'type - Application-defined message type, used for classification and filtering
 # + expiry - Timestamp (in milliseconds since epoch) when the message expires, or 0 if it doesn't
 #            expire
-# + deliveryTime - The earliest time when the message can be delivered to a consumer (in
-#                  milliseconds since epoch), or 0 if no delivery delay. Ignored on send; use
-#                  `scheduledDelay` to delay delivery
-# + priority - Message priority level (0-9, where 0-4 is normal priority and 5-9 is expedited
-#              priority)
-# + userId - Identifier of the user who sent the message (if available from the broker). Ignored
-#            on send
-# + format - Format identifier of the message payload: "text" for a `TextMessage`, "binary" for a
-#            `BytesMessage`, or "unknown" otherwise. Ignored on send
-# + properties - Application-specific custom properties attached to the message. On send, a
-#                `byte[]` value is dropped with a logged warning, because JMS message properties
-#                don't support byte arrays
-# + payload - The message content. On send, the runtime type determines the JMS message produced
-#             (`string`/`xml` → `TextMessage`, `byte[]` → `BytesMessage`, `map`/record → `MapMessage`,
-#             other `anydata` → `BytesMessage` containing JSON). In a map or record, only `string`,
-#             `int`, `float`, `boolean`, `byte` and `byte[]` values are kept; `()` values are dropped
-#             silently and others with a warning, so the payload may be incomplete. On receive, it's
-#             `byte[]` for a `TextMessage` or `BytesMessage` and `map<classic:Property>` for a
-#             `MapMessage`, unless narrowed via `MessageConsumer.receive`'s `typedesc<Message> T`
-#             parameter or the `onMessage` parameter
-# + scheduledDelay - Delay in milliseconds before the broker first delivers the message.
-#                   Requires `schedulerSupport="true"` in the ActiveMQ broker configuration.
-# + scheduledPeriod - Period in milliseconds between repeated deliveries. Use together
-#                    with `scheduledRepeat` for periodic delivery.
-# + scheduledRepeat - Number of additional deliveries after the first. Use `-1` for
-#                    infinite repetition. Use together with `scheduledPeriod`.
-# + scheduledCron - Cron expression controlling the delivery schedule, in the five-field Unix
-#                  format (for example, `"0 12 * * *"` for every day at 12:00). If `scheduledDelay`
-#                  is also set, delivery starts that many milliseconds after each cron time.
-#                  If `scheduledPeriod` and `scheduledRepeat` are also set,
-#                  the repeated deliveries run each time the cron expression fires. Requires the
-#                  broker scheduler to be enabled.
-public type Message record {|
-    string messageId?;
-    int timestamp?;
+# + priority - Message priority level (0-9, where 0-4 is normal and 5-9 is expedited)
+# + properties - Application-specific properties attached to the message. A `byte[]` value is
+#                dropped with a logged warning on send, because JMS message properties don't
+#                support byte arrays
+# + scheduledDelay - Delay in milliseconds before the first delivery. Scheduling requires
+#                    `schedulerSupport="true"` in the broker configuration
+# + scheduledPeriod - Period in milliseconds between deliveries
+# + scheduledRepeat - Number of additional deliveries after the first. `-1` repeats forever. Requires
+#                     `scheduledPeriod`
+# + scheduledCron - Cron expression in the five-field format (e.g., `"0 12 * * *"` for every day at 12:00).
+#                   The other schedule settings then apply each time it fires
+public type SendOptions record {|
     string correlationId?;
     Destination replyTo?;
-    Destination destination?;
     boolean persistent?;
-    boolean redelivered?;
     string 'type?;
     int expiry?;
-    int deliveryTime?;
     int priority?;
-    string userId?;
-    string format?;
     map<Property> properties?;
-    anydata payload;
     int scheduledDelay?;
     int scheduledPeriod?;
     int scheduledRepeat?;
     string scheduledCron?;
+|};
+
+# Represents a message received from an ActiveMQ broker.
+#
+# + messageId - Unique identifier assigned to the message by the JMS provider
+# + timestamp - The time when the message was handed to the provider to be sent (in milliseconds
+#               since epoch)
+# + destination - Queue or topic where the message was sent
+# + redelivered - Indicates whether this message is being redelivered after a previous delivery
+#                 attempt failed
+# + deliveryTime - The earliest time when the message can be delivered to a consumer (in
+#                  milliseconds since epoch), or 0 if no delivery delay
+# + userId - Identifier of the user who sent the message (if available from the broker)
+# + format - Format identifier of the message payload: "text" for a `TextMessage`, "binary" for a
+#            `BytesMessage`, or "unknown" otherwise
+# + payload - The message content. It's `byte[]` for a `TextMessage` or `BytesMessage` and
+#             `map<classic:Property>` for a `MapMessage`, unless narrowed via
+#             `MessageConsumer.receive`'s `typedesc<Message> T` parameter or the `onMessage` parameter
+public type Message record {|
+    *SendOptions;
+    string messageId?;
+    int timestamp?;
+    Destination destination?;
+    boolean redelivered?;
+    int deliveryTime?;
+    string userId?;
+    string format?;
+    anydata payload;
 |};
 
 # Represents the allowed value types for a JMS message property, and for a typed `MapMessage` entry.
@@ -273,9 +262,9 @@ public enum AcknowledgementMode {
     # Indicates that the session lazily acknowledges the delivery of messages. This is likely to
     # result in the delivery of some duplicate messages if the JMS provider fails, so it should
     # only be used by consumers that can tolerate duplicate messages. Use of this mode can reduce
-    # session overhead by minimizing the work the session does to prevent duplicates. On a topic,
-    # ActiveMQ doesn't redeliver a message that fails in a `Listener` service, so use
-    # `AUTO_ACKNOWLEDGE` for a topic service that needs redelivery.
+    # session overhead by minimizing the work the session does to prevent duplicates. A `Listener`
+    # service on a topic acknowledges each message as in `AUTO_ACKNOWLEDGE` instead, because ActiveMQ
+    # can't redeliver a lazily acknowledged topic message that `onMessage` fails on.
     DUPS_OK_ACKNOWLEDGE
 }
 
@@ -298,7 +287,8 @@ public enum AcknowledgementMode {
 # + useExponentialBackOff - When enabled, increases the delay between redelivery attempts
 #                           exponentially using the backOffMultiplier
 # + backOffMultiplier - Multiplier applied to the delay on each redelivery when exponential backoff
-#                       is enabled (e.g., 5.0 means each retry delay is 5x the previous)
+#                       is enabled (e.g., 5.0 means each retry delay is 5x the previous). Has no
+#                       effect at 1.0 or below
 # + redeliveryDelay - The base delay (in milliseconds) between redelivery attempts
 # + preDispatchCheck - When enabled, checks the dispatch policy before redelivering a message
 public type RedeliveryPolicy record {|

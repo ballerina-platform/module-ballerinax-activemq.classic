@@ -65,18 +65,22 @@ public function main() returns error? {
         password = "admin"
     );
 
-    check producer->send({
-        payload: "{'item':'book','qty':2}",
-        properties: {"region": "APAC"}
-    }, {queueName: "orders.queue"});
+    check producer->send("{'item':'book','qty':2}", {queueName: "orders.queue"},
+            properties = {"region": "APAC"});
 
     check producer->close();
 }
 ```
 
-Don't set `messageId` on send: the JMS provider always assigns it, so any value you set is
-ignored. It's populated on every message you receive. Use `correlationId` for application-level
-correlation.
+The payload comes first. Optional settings, such as `correlationId` and `priority`, are named
+arguments. The broker assigns the `messageId`.
+
+To forward a received message, send its payload and any settings you want to keep. Other settings
+aren't copied:
+
+```ballerina
+check producer->send(message.payload, {queueName: "next.queue"}, priority = 7);
+```
 
 A producer can also be configured with a default `destination`, letting you omit it on every
 `send()` call unless you need to override it for a specific message:
@@ -85,7 +89,7 @@ A producer can also be configured with a default `destination`, letting you omit
 classic:MessageProducer producer = check new ("tcp://localhost:61616",
     destination = {queueName: "orders.queue"}
 );
-check producer->send({payload: "{'item':'book','qty':2}"});
+check producer->send("{'item':'book','qty':2}");
 ```
 
 ### 4. Receive a message from a queue
@@ -161,22 +165,22 @@ service classic:Service on mqListener {
 
 The `payload` field's declared type determines the conversion — see [section 4](#4-receive-a-message-from-a-queue)
 for the full set of supported combinations. A payload that can't be converted to the requested
-type is reported to `onError` (if defined) and the message is redelivered. Once the redelivery
-policy is exhausted, the broker dead-letters it: by default, a persistent message goes to
-`ActiveMQ.DLQ` and a non-persistent message is discarded. In the default `AUTO_ACKNOWLEDGE` mode,
-and in `DUPS_OK_ACKNOWLEDGE` on a queue, a message whose `onMessage` returns an error is redelivered
-the same way. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, ActiveMQ doesn't redeliver failed messages,
-so use `AUTO_ACKNOWLEDGE` for a topic service that needs redelivery.
+type is reported to `onError` (if defined).
+
+If `onMessage` returns an error or panics, or the payload can't be converted, the messages the session
+hasn't settled yet are handed back, in every `sessionAckMode`. They are redelivered as the
+`redeliveryPolicy` allows (6 times by default) and then dead-lettered: by default, a persistent message
+goes to `ActiveMQ.DLQ` and a non-persistent message is discarded. The broker also discards a non-durable
+topic subscription's messages, because it doesn't keep them. A message that `onMessage` already acknowledged or committed stays settled:
+a later failure doesn't undo it. So `onMessage` can run more than once for a message, and should be safe
+to repeat. A returned error and a conversion failure also go to `onError`; a panic is logged.
 
 ### 6. Publish to a topic
 
 Use a `Topic` destination when calling `send`:
 
 ```ballerina
-check producer->send({
-    correlationId: "evt-001",
-    payload: "order placed"
-}, {topicName: "order.events"});
+check producer->send("order placed", {topicName: "order.events"}, correlationId = "evt-001");
 ```
 
 ### 7. Transactions
@@ -189,8 +193,8 @@ discarded on rollback.
 ```ballerina
 classic:MessageProducer producer = check new ("tcp://localhost:61616", transacted = true);
 transaction {
-    check producer->send({payload: "order A"}, {queueName: "orders.queue"});
-    check producer->send({payload: "audit A"}, {queueName: "audit.queue"});
+    check producer->send("order A", {queueName: "orders.queue"});
+    check producer->send("audit A", {queueName: "audit.queue"});
     check commit;
 }
 ```
@@ -202,7 +206,7 @@ Nothing is settled until the block commits.
 remote function onMessage(classic:Message message, classic:Caller caller) returns error? {
     transaction {
         check caller->acknowledge(message);
-        check producer->send({payload: "processed".toBytes()}, {queueName: "results.queue"});
+        check producer->send("processed".toBytes(), {queueName: "results.queue"});
         check commit;
     }
 }
@@ -222,7 +226,7 @@ classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
 transaction {
     classic:Message? message = check consumer->receive(5000);
     if message is classic:Message {
-        check producer->send({payload: "processed".toBytes()}, {queueName: "results.queue"});
+        check producer->send("processed".toBytes(), {queueName: "results.queue"});
     }
     check commit;
 }

@@ -120,6 +120,12 @@ public final class Listener {
             }
 
             int sessionAckMode = getAcknowledgementMode(svcConfig.ackMode());
+            // ActiveMQ doesn't keep the messages a topic consumer has received in DUPS_OK_ACKNOWLEDGE mode, so it
+            // can't redeliver one that onMessage fails on, and the message is lost. Such a session acknowledges each
+            // message instead, as in AUTO_ACKNOWLEDGE, so that a failed one is redelivered and dead-lettered.
+            if (sessionAckMode == Session.DUPS_OK_ACKNOWLEDGE && svcConfig instanceof TopicConfig) {
+                sessionAckMode = Session.AUTO_ACKNOWLEDGE;
+            }
             session = connection.createSession(sessionAckMode);
             consumer = getConsumer(session, svcConfig);
 

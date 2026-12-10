@@ -14,8 +14,8 @@ public function main() returns error? {
 
     // 1. Both orders are delivered together when the block commits.
     transaction {
-        check producer->send({payload: "ORD-1001"}, {queueName: ORDERS_QUEUE});
-        check producer->send({payload: "ORD-1002"}, {queueName: ORDERS_QUEUE});
+        check producer->send("ORD-1001", {queueName: ORDERS_QUEUE});
+        check producer->send("ORD-1002", {queueName: ORDERS_QUEUE});
         check commit;
     }
     io:println("Placed ORD-1001 and ORD-1002");
@@ -23,7 +23,7 @@ public function main() returns error? {
     // 2. The block fails before it commits, so the order it sent is discarded.
     boolean paymentApproved = false;
     transaction {
-        check producer->send({payload: "ORD-1003"}, {queueName: ORDERS_QUEUE});
+        check producer->send("ORD-1003", {queueName: ORDERS_QUEUE});
         if !paymentApproved {
             fail error("payment declined for ORD-1003");
         }
@@ -43,7 +43,7 @@ public function main() returns error? {
             if 'order is () {
                 drained = true;
             } else {
-                check producer->send({payload: "SHIP " + 'order.payload}, {queueName: SHIPMENTS_QUEUE});
+                check producer->send("SHIP " + 'order.payload, {queueName: SHIPMENTS_QUEUE});
                 io:println("Shipped ", 'order.payload);
             }
             check commit;

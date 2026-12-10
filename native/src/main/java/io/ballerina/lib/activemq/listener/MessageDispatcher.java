@@ -57,7 +57,6 @@ public class MessageDispatcher {
     private final Service nativeService;
     private final Session session;
     private final SessionTransactionContext transactionContext;
-    private final boolean autoAcknowledged;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
     /**
@@ -74,9 +73,6 @@ public class MessageDispatcher {
         this.session = session;
         this.transactionContext = sessionAckMode == Session.SESSION_TRANSACTED
                 ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
-        // In CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED sessions the service settles messages through the Caller.
-        this.autoAcknowledged = sessionAckMode == Session.AUTO_ACKNOWLEDGE
-                || sessionAckMode == Session.DUPS_OK_ACKNOWLEDGE;
     }
 
     /** Associates this dispatcher with its MessageReceiver, so a failing onError handler can stop delivery. */
@@ -85,42 +81,42 @@ public class MessageDispatcher {
     }
 
     /**
-     * Dispatches a message to onMessage. A returned error goes to onError and a panic is logged. A transacted
-     * session is rolled back in both cases; an auto-acknowledge session hands back a message whose onMessage
-     * returned an error.
+     * Dispatches a message to onMessage. If onMessage returns an error or panics, or the message can't be bound,
+     * the message is handed back, so it is redelivered and dead-lettered after maximumRedeliveries. A returned
+     * error and a binding failure go to onError; a panic is logged.
      */
     public void onMessage(Message message) {
+        Throwable failure;
+        BError panic = null;
         try {
             boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
             StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, null);
             Object[] params = getOnMessageParams(message);
             Object result = ballerinaRuntime.callMethod(
                     nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
-            if (result instanceof BError bError) {
-                rollbackFailedDelivery();
-                onError(bError);
-                if (autoAcknowledged) {
-                    // JMS acknowledges once this method returns normally, which would lose the message.
-                    // Throwing makes ActiveMQ redeliver it and dead-letter it after maximumRedeliveries,
-                    // except on a topic in DUPS_OK_ACKNOWLEDGE, where ActiveMQ doesn't track delivered
-                    // messages and so doesn't redeliver it.
-                    throw new ActiveMQMessageProcessingException(bError);
-                }
+            if (!(result instanceof BError bError)) {
+                return;
             }
+            failure = bError;
         } catch (BError bError) {
-            rollbackFailedDelivery();
-            bError.printStackTrace();
+            failure = bError;
+            panic = bError;
         } catch (JMSException | ActiveMQDatabindingException e) {
-            undoDelivery();
-            onError(e);
-            throw new ActiveMQMessageProcessingException(e);
+            failure = e;
         }
+        undoDelivery();
+        if (panic != null) {
+            panic.printStackTrace();
+        } else {
+            onError(failure);
+        }
+        throw new ActiveMQMessageProcessingException(failure);
     }
 
     /**
-     * Hands back a message the service never received, so it is redelivered and dead-lettered after
-     * maximumRedeliveries. ActiveMQ only does this itself for auto-ack sessions; in transacted and client-ack
-     * sessions the next commit/acknowledge would otherwise remove it.
+     * Hands back a message that onMessage failed on, so it is redelivered and dead-lettered after
+     * maximumRedeliveries. ActiveMQ only does this itself for auto-ack sessions, once onMessage throws; in
+     * transacted and client-ack sessions the next commit/acknowledge would otherwise remove it.
      */
     private void undoDelivery() {
         rollbackFailedDelivery();

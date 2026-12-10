@@ -108,6 +108,11 @@ public class MessageMapper {
     private static final MapType BALLERINA_PROPERTY_TYPE = TypeCreator.createMapType(
             "Property", PROPERTY_TYPE, getModule());
     private static final Pattern XML_DECLARATION = Pattern.compile("<\\?xml\\s.*?\\?>", Pattern.DOTALL);
+    // The payload text a parse error quotes: the JSON token it stopped at, or the XML character.
+    private static final Pattern JSON_TOKEN = Pattern.compile("unrecognized token '.*'( at line: \\d+ column: \\d+)",
+            Pattern.DOTALL);
+    private static final Pattern XML_CHARACTER = Pattern.compile("Unexpected character '.' \\(code \\d+\\)",
+            Pattern.DOTALL);
 
     /** Converts a JMS message to a Ballerina message record shaped by bTypedesc's payload field. */
     public static BMap<BString, Object> toBallerinaMessage(Message message, BTypedesc bTypedesc)
@@ -235,7 +240,7 @@ public class MessageMapper {
                 return getPayloadFromBytesMessage(bytesMessage, payloadType, typeTag);
             }
         } catch (BError bError) {
-            throw new ActiveMQDatabindingException("Data binding failed: " + bError.getDetails());
+            throw new ActiveMQDatabindingException("Data binding failed: " + describe(bError));
         }
         if (typeTag == TypeTags.ANYDATA_TAG) {
             String body = message.getBody(String.class);
@@ -245,6 +250,31 @@ public class MessageMapper {
         throw new ActiveMQDatabindingException(String.format(
                 "Data binding failed: Unsupported message type '%s' for typed payload binding",
                 message.getClass().getSimpleName()));
+    }
+
+    /**
+     * Describes why a conversion failed. A parse error keeps its reason in the message and has no details,
+     * while a conversion error keeps it in the details, so both are included.
+     */
+    private static String describe(BError error) {
+        String message = withoutPayloadText(error.getMessage());
+        if (error.getDetails() instanceof BMap<?, ?> details && !details.isEmpty()) {
+            return message + " " + details;
+        }
+        return message;
+    }
+
+    /**
+     * Leaves out the payload text a parse error quotes, which can be sensitive and reaches error messages and logs.
+     * The reason, the expected format and the position are kept. A conversion error names only types, so it has
+     * nothing to leave out.
+     */
+    static String withoutPayloadText(String message) {
+        if (message == null) {
+            return null;
+        }
+        String withoutToken = JSON_TOKEN.matcher(message).replaceAll("unrecognized token$1");
+        return XML_CHARACTER.matcher(withoutToken).replaceAll("Unexpected character");
     }
 
     private static Object getPayloadFromTextMessage(TextMessage message, Type payloadType, int typeTag)
@@ -274,7 +304,7 @@ public class MessageMapper {
             } catch (BError bError) {
                 throw new ActiveMQDatabindingException(
                         String.format("Data binding failed: Cannot bind XML payload to type '%s': %s",
-                                payloadType, bError.getDetails()));
+                                payloadType, describe(bError)));
             }
         }
         throw new ActiveMQDatabindingException(

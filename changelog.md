@@ -30,10 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a `Listener` losing its broker connection, and with it every attached service, after an
   unreadable message such as an `ObjectMessage` of an untrusted class ran out of redeliveries. The
   failure handed back to ActiveMQ no longer carries a cause chain the broker can't rebuild.
-- Fixed messages being lost when a `Listener` service's `onMessage` returned an error in
-  `AUTO_ACKNOWLEDGE` mode, or in `DUPS_OK_ACKNOWLEDGE` mode on a queue. The message was acknowledged and
-  dropped; it is now redelivered according to the redelivery policy and dead-lettered once that is
-  exhausted. On a topic in `DUPS_OK_ACKNOWLEDGE` mode, ActiveMQ still doesn't redeliver failed messages.
 - Fixed `PrefetchPolicy` being completely non-functional: configuring it at all, even with every
   field set, always crashed with a `NullPointerException` due to 3 of its 4 fields being looked up
   under the wrong native key names.
@@ -46,3 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and
   durable subscriptions.
+- Fixed a `Listener` losing messages whose `onMessage` returned an error or panicked. In
+  `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes they were acknowledged, and in `CLIENT_ACKNOWLEDGE`
+  mode the next `acknowledge()` removed them. They are now redelivered as the `redeliveryPolicy` allows
+  and then dead-lettered, as they already were in `SESSION_TRANSACTED` mode, so `onMessage` can run
+  more than once for a message. A service on a topic in `DUPS_OK_ACKNOWLEDGE` mode now acknowledges each
+  message as in `AUTO_ACKNOWLEDGE`, because ActiveMQ can't redeliver a lazily acknowledged topic message.
+- Fixed data binding errors not saying why a payload couldn't be converted. A payload that wasn't valid
+  JSON, for example, failed with `Data binding failed: {}`.
