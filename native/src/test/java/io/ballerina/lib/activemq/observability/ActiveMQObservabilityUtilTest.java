@@ -272,6 +272,17 @@ public class ActiveMQObservabilityUtilTest {
     }
 
     @Test
+    public void utf8LengthCountsAnUnmatchedSurrogateAsOneByte() {
+        String unmatchedHigh = "a\uD83Db";
+        String unmatchedLow = "a\uDE00b";
+        assertEquals(ActiveMQObservabilityUtil.utf8Length(unmatchedHigh),
+                unmatchedHigh.getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(ActiveMQObservabilityUtil.utf8Length(unmatchedLow),
+                unmatchedLow.getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(ActiveMQObservabilityUtil.utf8Length(unmatchedHigh), 3);
+    }
+
+    @Test
     public void traceContextPropertiesAreRecognised() {
         assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("traceparent"));
         assertTrue(ActiveMQObservabilityUtil.isTraceContextProperty("tracestate"));

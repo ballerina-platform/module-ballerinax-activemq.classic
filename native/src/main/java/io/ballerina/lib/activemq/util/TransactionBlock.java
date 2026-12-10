@@ -117,6 +117,10 @@ final class TransactionBlock implements BallerinaTransactionContext {
                 } else if (rollbackSession(sessionContext) != null) {
                     outcome = Outcome.ROLLBACK_FAILED;
                 }
+            } catch (SessionTransactionContext.RolledBackInsteadException e) {
+                // The block fails, but the session was rolled back rather than failing to commit.
+                failure = createError(ACTIVEMQ_ERROR, "Failed to commit the transaction: " + e.getMessage(), e);
+                outcome = e.rollbackFailed() ? Outcome.ROLLBACK_FAILED : Outcome.ROLLED_BACK;
             } catch (JMSException | RuntimeException e) {
                 failure = createError(ACTIVEMQ_ERROR, "Failed to commit the transaction: " + e.getMessage(), e);
                 outcome = Outcome.COMMIT_FAILED;

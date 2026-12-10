@@ -319,6 +319,9 @@ public final class ActiveMQObservabilityUtil {
                     && Character.isLowSurrogate(text.charAt(i + 1))) {
                 length += 4;
                 i++;
+            } else if (Character.isSurrogate(c)) {
+                // An unmatched surrogate is encoded as the one-byte replacement '?'.
+                length += 1;
             } else {
                 length += 3;
             }

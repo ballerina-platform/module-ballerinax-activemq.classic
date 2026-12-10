@@ -352,8 +352,11 @@ metricsReporter = "prometheus"
 | `event_databinding_duration_seconds` | Time to bind a payload to the type a `Listener` service's `onMessage` asks for |
 | `event_internal_operation_duration_seconds` | Time a `failover:` connection takes to reconnect |
 
-Metrics are tagged with the destination in a low-cardinality form, so message IDs and other
-per-message values never become metric labels.
+Message IDs and other per-message values are never metric labels. Metrics are tagged with the
+destination name without its options (such as `?consumer.exclusive=true`), and temporary queues and
+topics are tagged `temporary_queue` and `temporary_topic`. Other names aren't shortened any further,
+so each distinct name becomes its own metric series: use stable destination names, not ones made per
+request.
 
 ### Broker containers (for local development)
 

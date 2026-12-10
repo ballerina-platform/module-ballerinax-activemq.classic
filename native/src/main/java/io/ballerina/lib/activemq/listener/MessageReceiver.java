@@ -118,9 +118,11 @@ public class MessageReceiver implements MessageListener {
             try {
                 this.consumer.close();
                 this.session.close();
-                ActiveMQSettlementUtil.releaseUnsettled(this.session);
             } catch (JMSException e) {
                 this.messageDispatcher.onError(e);
+            } finally {
+                // Stopping hands back what the session hadn't settled, even if a close failed.
+                ActiveMQSettlementUtil.releaseUnsettled(this.session);
             }
         }, "activemq-listener-closer");
         closer.start();

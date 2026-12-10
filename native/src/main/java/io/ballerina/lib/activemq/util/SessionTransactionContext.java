@@ -202,7 +202,8 @@ public final class SessionTransactionContext {
      * A session that only sends can't become rollback-only, and doesn't take this lock: a send holds the session
      * lock while it joins a transaction, so the opposite order could deadlock.
      *
-     * @throws JMSException if the commit fails, or if the session can only roll back, in which case it's rolled back
+     * @throws JMSException if the commit fails; a {@link RolledBackInsteadException} if the session can only roll
+     *                      back, in which case it's rolled back
      */
     void commitInBlock() throws JMSException {
         if (!receives) {
@@ -211,10 +212,37 @@ public final class SessionTransactionContext {
         }
         synchronized (this) {
             if (rollbackOnly) {
-                rollbackSession();
-                throw new JMSException("onMessage failed while the transaction was using its session");
+                JMSException rollbackFailure = null;
+                try {
+                    rollbackSession();
+                } catch (JMSException e) {
+                    rollbackFailure = e;
+                }
+                throw new RolledBackInsteadException(rollbackFailure);
             }
             commitSession();
+        }
+    }
+
+    /**
+     * Thrown by {@link #commitInBlock()} when the session could only roll back, so that the block fails while its
+     * messages are reported as rolled back (or as a failed rollback), not as a failed commit.
+     */
+    static final class RolledBackInsteadException extends JMSException {
+        private static final long serialVersionUID = 1L;
+        private final boolean rollbackFailed;
+
+        RolledBackInsteadException(JMSException rollbackFailure) {
+            super("onMessage failed while the transaction was using its session"
+                    + (rollbackFailure == null ? "" : ", and rolling it back failed: " + rollbackFailure.getMessage()));
+            this.rollbackFailed = rollbackFailure != null;
+            if (rollbackFailure != null) {
+                setLinkedException(rollbackFailure);
+            }
+        }
+
+        boolean rollbackFailed() {
+            return rollbackFailed;
         }
     }
 
