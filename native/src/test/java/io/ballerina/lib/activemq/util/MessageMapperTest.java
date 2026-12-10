@@ -1,0 +1,56 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com)
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package io.ballerina.lib.activemq.util;
+
+import org.testng.annotations.DataProvider;
+import org.testng.annotations.Test;
+
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNull;
+
+public class MessageMapperTest {
+
+    // The messages Ballerina 2201.14.2's JSON and XML parsers and its conversion give for these failures.
+    @DataProvider
+    public Object[][] failures() {
+        return new Object[][] {
+                {"unrecognized token 'secretvalue' at line: 1 column: 33",
+                        "unrecognized token at line: 1 column: 33"},
+                {"unrecognized token 'hunter2's' at line: 1 column: 18",
+                        "unrecognized token at line: 1 column: 18"},
+                {"failed to parse xml: Unexpected character 's' (code 115) in epilog; expected '<'",
+                        "failed to parse xml: Unexpected character in epilog; expected '<'"},
+                // These quote no payload text, so they are kept as they are.
+                {"expected ',' or '}' at line: 1 column: 28", "expected ',' or '}' at line: 1 column: 28"},
+                {"failed to parse xml: Unexpected close tag </b>; expected </a>.",
+                        "failed to parse xml: Unexpected close tag </b>; expected </a>."},
+                {"{ballerina}ConversionError", "{ballerina}ConversionError"},
+        };
+    }
+
+    @Test(dataProvider = "failures")
+    public void parseErrorsLeaveOutThePayloadText(String message, String expected) {
+        assertEquals(MessageMapper.withoutPayloadText(message), expected);
+    }
+
+    @Test
+    public void aMissingMessageStaysMissing() {
+        assertNull(MessageMapper.withoutPayloadText(null));
+    }
+}

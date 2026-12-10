@@ -1,9 +1,9 @@
-# module-ballerinax-activemq
+# module-ballerinax-activemq.classic
 
-[![Build](https://github.com/ballerina-platform/module-ballerinax-activemq/actions/workflows/ci.yml/badge.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq/actions/workflows/ci.yml)
-[![Trivy](https://github.com/ballerina-platform/module-ballerinax-activemq/actions/workflows/trivy-scan.yml/badge.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq/actions/workflows/trivy-scan.yml)
-[![GraalVM Check](https://github.com/ballerina-platform/module-ballerinax-activemq/actions/workflows/build-with-bal-test-graalvm.yml/badge.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq/actions/workflows/build-with-bal-test-graalvm.yml)
-[![GitHub Last Commit](https://img.shields.io/github/last-commit/ballerina-platform/module-ballerinax-activemq.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq/commits/main)
+[![Build](https://github.com/ballerina-platform/module-ballerinax-activemq.classic/actions/workflows/ci.yml/badge.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq.classic/actions/workflows/ci.yml)
+[![Trivy](https://github.com/ballerina-platform/module-ballerinax-activemq.classic/actions/workflows/trivy-scan.yml/badge.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq.classic/actions/workflows/trivy-scan.yml)
+[![GraalVM Check](https://github.com/ballerina-platform/module-ballerinax-activemq.classic/actions/workflows/build-with-bal-test-graalvm.yml/badge.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq.classic/actions/workflows/build-with-bal-test-graalvm.yml)
+[![GitHub Last Commit](https://img.shields.io/github/last-commit/ballerina-platform/module-ballerinax-activemq.classic.svg)](https://github.com/ballerina-platform/module-ballerinax-activemq.classic/commits/main)
 [![GitHub Issues](https://img.shields.io/github/issues/ballerina-platform/ballerina-library/module/activemq.svg?label=Open%20Issues)](https://github.com/ballerina-platform/ballerina-library/labels/module%2Factivemq)
 
 Ballerina connector for the Apache ActiveMQ (Classic) message broker.
@@ -17,8 +17,8 @@ a broker to sending your first message.
 
 | Requirement | Version | Notes |
 |---|---|---|
-| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.x or later | `bal` CLI must be on `PATH` |
-| Java (JDK) | 17 or 21 | Set `JAVA_HOME` |
+| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.12.10 or later | `bal` CLI must be on `PATH` |
+| Java (JDK) | 21 | Set `JAVA_HOME` |
 | [Docker](https://docs.docker.com/get-docker/) | any recent version | Only needed for the local broker |
 
 ### 1. Start an ActiveMQ broker
@@ -50,75 +50,101 @@ In your `Ballerina.toml`:
 ```toml
 [[dependency]]
 org = "ballerinax"
-name = "activemq"
+name = "activemq.classic"
 version = "0.1.0"
 ```
 
 ### 3. Send a message to a queue
 
 ```ballerina
-import ballerinax/activemq;
+import ballerinax/activemq.classic;
 
 public function main() returns error? {
-    activemq:Client mqClient = check new ("tcp://localhost:61616",
+    classic:MessageProducer producer = check new ("tcp://localhost:61616",
         username = "admin",
         password = "admin"
     );
 
-    check mqClient->send("orders.queue", {
-        messageId: "order-001",
-        payload: "{'item':'book','qty':2}".toBytes(),
-        properties: {"region": "APAC"}
-    });
+    check producer->send("{'item':'book','qty':2}", {queueName: "orders.queue"},
+            properties = {"region": "APAC"});
 
-    check mqClient->close();
+    check producer->close();
 }
+```
+
+The payload comes first. Optional settings, such as `correlationId` and `priority`, are named
+arguments. The broker assigns the `messageId`.
+
+To forward a received message, send its payload and any settings you want to keep. Other settings
+aren't copied:
+
+```ballerina
+check producer->send(message.payload, {queueName: "next.queue"}, priority = 7);
+```
+
+A producer can also be configured with a default `destination`, letting you omit it on every
+`send()` call unless you need to override it for a specific message:
+
+```ballerina
+classic:MessageProducer producer = check new ("tcp://localhost:61616",
+    destination = {queueName: "orders.queue"}
+);
+check producer->send("{'item':'book','qty':2}");
 ```
 
 ### 4. Receive a message from a queue
 
+A `MessageConsumer` is bound to a single queue or topic for its whole lifetime:
+
 ```ballerina
-import ballerinax/activemq;
+import ballerinax/activemq.classic;
 import ballerina/io;
 
 public function main() returns error? {
-    activemq:Client mqClient = check new ("tcp://localhost:61616",
+    classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
         username = "admin",
-        password = "admin"
+        password = "admin",
+        destination = {queueName: "orders.queue"}
     );
 
-    activemq:Message? msg = check mqClient->receiveMessage("orders.queue", 5000);
-    if msg is activemq:Message {
-        string text = check string:fromBytes(msg.payload);
-        io:println("Received: ", text);
+    record {|*classic:Message; string payload;|}? msg = check consumer->receive(5000);
+    if msg is classic:Message {
+        io:println("Received: ", msg.payload);
     }
 
-    check mqClient->close();
+    check consumer->close();
 }
 ```
 
+The `payload` field's declared type in the target record determines how the message body is
+converted — `string`/`xml` for a `TextMessage`, `byte[]` for a `BytesMessage`, or a `map`/record
+shape for a `MapMessage`. Omit the explicit type (`classic:Message? msg = check consumer->receive(5000);`)
+to get the default representation instead: `byte[]` for a `TextMessage` or `BytesMessage`, and
+`map<classic:Property>` for a `MapMessage`.
+
+To exchange JSON, send `value.toJsonString()` and receive it as a `string`. A `json` object sent
+directly becomes a `MapMessage`, which drops nested values and can't be received as `json`.
+
 ### 5. Subscribe with a Listener service
 
-The `Listener` polls a queue (or topic) and delivers each message to the `onMessage`
+The `Listener` delivers each message pushed to a queue (or topic) to the `onMessage`
 remote method:
 
 ```ballerina
-import ballerinax/activemq;
+import ballerinax/activemq.classic;
 import ballerina/log;
 
-listener activemq:Listener mqListener = check new ("tcp://localhost:61616",
+listener classic:Listener mqListener = check new ("tcp://localhost:61616",
     username = "admin",
     password = "admin"
 );
 
-@activemq:ServiceConfig {
-    queueName: "orders.queue",
-    pollingInterval: 2,     // seconds between polls
-    receiveTimeout: 5       // seconds to wait for a message per poll
+@classic:ServiceConfig {
+    queueName: "orders.queue"
 }
-service activemq:Service on mqListener {
-    remote function onMessage(activemq:Message message) returns error? {
-        string text = check string:fromBytes(message.payload);
+service classic:Service on mqListener {
+    remote function onMessage(classic:Message message) returns error? {
+        string text = check string:fromBytes(check message.payload.ensureType());
         log:printInfo("Processing order: " + text);
     }
 }
@@ -126,55 +152,112 @@ service activemq:Service on mqListener {
 
 Use `topicName` instead of `queueName` to subscribe to a JMS topic.
 
-### 6. Publish to a topic
-
-Prefix the destination with `topic://` when calling `send`:
-
-```ballerina
-check mqClient->send("topic://order.events", {
-    messageId: "evt-001",
-    payload: "order placed".toBytes()
-});
-```
-
-### 7. Transactional sends
-
-Group multiple sends into a single atomic operation:
+`onMessage`'s parameter can also narrow `Message`'s `payload` field to a specific type, the same
+way `MessageConsumer.receive()` does:
 
 ```ballerina
-activemq:Transaction tx = check mqClient->'transaction();
-check tx->send("orders.queue",  {messageId: "tx-1", payload: "order A".toBytes()});
-check tx->send("audit.queue",   {messageId: "tx-2", payload: "audit A".toBytes()});
-check tx->'commit();   // both messages are delivered together
-check tx->close();
-```
-
-Call `'rollback()` (or simply `close()` without committing) to discard all buffered
-messages.
-
-### 8. Request-reply pattern
-
-`sendRequest` creates a temporary reply queue, attaches it to the message as `replyTo`,
-and blocks until the responder sends a reply:
-
-```ballerina
-activemq:Message? reply = check mqClient->sendRequest("pricing.service.queue", {
-    messageId:     "req-001",
-    correlationId: "corr-abc",
-    payload:       "{'sku':'B007'}".toBytes()
-}, 8000);
-
-if reply is activemq:Message {
-    io:println("Price: ", check string:fromBytes(reply.payload));
+service classic:Service on mqListener {
+    remote function onMessage(record {|*classic:Message; string payload;|} message) returns error? {
+        log:printInfo("Processing order: " + message.payload);
+    }
 }
 ```
 
-### 9. SSL / TLS connection
+The `payload` field's declared type determines the conversion — see [section 4](#4-receive-a-message-from-a-queue)
+for the full set of supported combinations. A payload that can't be converted to the requested
+type is reported to `onError` (if defined).
+
+If `onMessage` returns an error or panics, or the payload can't be converted, the messages the session
+hasn't settled yet are handed back, in every `sessionAckMode`. They are redelivered as the
+`redeliveryPolicy` allows (6 times by default) and then dead-lettered: by default, a persistent message
+goes to `ActiveMQ.DLQ` and a non-persistent message is discarded. The broker also discards a non-durable
+topic subscription's messages, because it doesn't keep them. A message that `onMessage` already acknowledged or committed stays settled:
+a later failure doesn't undo it. So `onMessage` can run more than once for a message, and should be safe
+to repeat. A returned error and a conversion failure also go to `onError`; a panic is logged.
+
+### 6. Publish to a topic
+
+Use a `Topic` destination when calling `send`:
+
+```ballerina
+check producer->send("order placed", {topicName: "order.events"}, correlationId = "evt-001");
+```
+
+### 7. Transactions
+
+Producers, listeners and consumers can take part in a Ballerina `transaction` block.
+
+**Producer.** Set `transacted` to `true` and send inside a block. Messages are delivered on commit and
+discarded on rollback.
+
+```ballerina
+classic:MessageProducer producer = check new ("tcp://localhost:61616", transacted = true);
+transaction {
+    check producer->send("order A", {queueName: "orders.queue"});
+    check producer->send("audit A", {queueName: "audit.queue"});
+    check commit;
+}
+```
+
+**Listener.** Use `sessionAckMode: SESSION_TRANSACTED` and call `acknowledge()` first in the block.
+Nothing is settled until the block commits.
+
+```ballerina
+remote function onMessage(classic:Message message, classic:Caller caller) returns error? {
+    transaction {
+        check caller->acknowledge(message);
+        check producer->send("processed".toBytes(), {queueName: "results.queue"});
+        check commit;
+    }
+}
+```
+
+The session joins the block only at `acknowledge()`, so call it before any conditional logic. A
+`rollback` before `acknowledge()` doesn't cover the message. If `onMessage` returns an error or panics,
+unsettled messages are redelivered. If it returns normally without settling the message, for example
+after an early `rollback` or a caught error, call `caller->'rollback()` after the block, or the next
+commit acknowledges the message.
+
+**Consumer.** Use `ackMode: SESSION_TRANSACTED`. Receiving or acknowledging inside a block joins it.
+
+```ballerina
+classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
+    ackMode = classic:SESSION_TRANSACTED, destination = {queueName: "orders.queue"});
+transaction {
+    classic:Message? message = check consumer->receive(5000);
+    if message is classic:Message {
+        check producer->send("processed".toBytes(), {queueName: "results.queue"});
+    }
+    check commit;
+}
+```
+
+Good to know:
+- A commit or rollback covers everything the session has received since its last one, including
+  messages received before the block.
+- Producers commit first. If one fails, the rest roll back and the messages are redelivered.
+- Commits aren't atomic across sessions or with a database, so handle duplicates.
+- If ActiveMQ fails to commit, other resources in the same block, such as a database, can still commit,
+  depending on the runtime version. A message sent in that block is then lost. If the database write
+  and the message must both happen, use the outbox pattern: store the message with the database write,
+  and send it in a separate step.
+- Outside a block, transacted listeners and consumers settle with `'commit()` and `'rollback()`.
+- `receive()` on a non-transacted consumer isn't part of the block.
+
+These return a `classic:Error`:
+- sending outside a block with a transacted producer;
+- sending or acknowledging inside a block without a transacted session;
+- calling `'commit()` or `'rollback()` inside a block;
+- acknowledging another consumer's message inside a block;
+- using the same producer or consumer in two blocks at once, or a consumer inside and outside a block at
+  once.
+
+### 8. SSL / TLS connection
 
 Pass a `secureSocket` block to connect over `ssl://`:
 
 ```ballerina
-activemq:Client mqClient = check new ("ssl://localhost:61617",
+classic:MessageProducer producer = check new ("ssl://localhost:61617",
     secureSocket = {
         cert: "/path/to/broker.pem",                 // broker's CA certificate
         key: {
@@ -185,21 +268,43 @@ activemq:Client mqClient = check new ("ssl://localhost:61617",
 );
 ```
 
-Alternatively, use `crypto:TrustStore` / `crypto:KeyStore` (`.jks` / `.p12` files)
-instead of PEM paths.
+Alternatively, use `classic:TrustStore` / `classic:KeyStore` (`.jks` / `.p12` files)
+instead of PEM paths. The `format` field defaults to `classic:JKS`; set it to
+`classic:PKCS12` for `.p12` files.
 
-### 10. Message selector
+### 9. Message selector
 
-Receive only messages whose properties match a JMS selector expression:
+Configure a consumer to receive only messages whose properties match a JMS selector
+expression:
 
 ```ballerina
 // Only receive messages where the "region" property equals "APAC"
-activemq:Message? msg = check mqClient->receiveMessage(
-    "orders.queue", 5000, "region = 'APAC'"
+classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
+    destination = {queueName: "orders.queue"},
+    messageSelector = "region = 'APAC'"
 );
+classic:Message? msg = check consumer->receive(5000);
 ```
 
 The same `messageSelector` field is available in `@ServiceConfig` for listener services.
+
+### 10. Tuning prefetch and redelivery
+
+`PrefetchPolicy` controls how many messages the broker pushes to the client ahead of demand
+(higher values trade memory for throughput); `RedeliveryPolicy` controls retry behavior for a
+message that's rolled back or left unacknowledged:
+
+```ballerina
+classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
+    destination = {queueName: "orders.queue"},
+    prefetchPolicy = {queuePrefetchSize: 100},
+    redeliveryPolicy = {maximumRedeliveries: 3, initialRedeliveryDelay: 2000}
+);
+```
+
+Here, the broker prefetches up to 100 messages for this consumer, and a message that's rolled
+back is redelivered up to 3 times, waiting 2 seconds before the first retry. Both configurations
+are also accepted by `MessageProducer` and `Listener`.
 
 ### Broker containers (for local development)
 
@@ -224,7 +329,7 @@ docker compose -f ballerina/tests/resources/docker-compose.yaml down
 ### Prerequisites
 
 - Docker must be running.
-- Java 17+.
+- Java 21.
 
 ### Start the broker and run tests
 
@@ -233,9 +338,9 @@ docker compose -f ballerina/tests/resources/docker-compose.yaml down
 ```
 
 The Gradle build automatically starts an ActiveMQ Classic 6.2.0 container, runs the
-integration tests, and stops the container.  If Docker is not available, the integration
-tests are skipped automatically with the message:
-`ActiveMQ integration tests skipped: Docker is not available.`
+integration tests, and stops the container.  If Docker is not available, or the build runs
+on Windows, Gradle doesn't start the broker and prints `ActiveMQ broker startup skipped`. The
+integration tests that require a live broker then fail.
 
 ### Run only the integration tests (broker already running)
 
@@ -267,8 +372,10 @@ The task waits until the broker's web console (port 8161) responds before return
 
 ### Test configuration
 
-Integration tests read the broker URL and credentials from
-`ballerina/tests/Config.toml` (gitignored).  Copy the committed example and adjust:
+Most integration tests use the broker URLs and credentials defined as constants in
+`ballerina/tests/test_config.bal`. The connection tests also read `brokerUrl`, `username` and
+`password` from `ballerina/tests/Config.toml` (gitignored) when it exists. To override them, copy
+the committed example and adjust:
 
 ```bash
 cp ballerina/tests/Config.toml.example ballerina/tests/Config.toml

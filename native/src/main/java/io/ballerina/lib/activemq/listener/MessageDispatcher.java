@@ -18,16 +18,22 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
+import io.ballerina.lib.activemq.util.MessageMapper;
+import io.ballerina.lib.activemq.util.SessionTransactionContext;
 import io.ballerina.runtime.api.Runtime;
 import io.ballerina.runtime.api.concurrent.StrandMetadata;
 import io.ballerina.runtime.api.creators.ValueCreator;
 import io.ballerina.runtime.api.types.Parameter;
+import io.ballerina.runtime.api.types.RecordType;
 import io.ballerina.runtime.api.types.RemoteMethodType;
 import io.ballerina.runtime.api.types.Type;
 import io.ballerina.runtime.api.types.TypeTags;
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.values.BError;
+import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
+import io.ballerina.runtime.api.values.BString;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.Session;
@@ -35,26 +41,22 @@ import jakarta.jms.Session;
 import java.io.PrintStream;
 import java.util.Optional;
 
-import static io.ballerina.lib.activemq.listener.Caller.NATIVE_SESSION;
+import static io.ballerina.lib.activemq.listener.Caller.NATIVE_TRANSACTION_CONTEXT;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.BCALLER_NAME;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_ERROR_METHOD;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ON_MESSAGE_METHOD;
 import static io.ballerina.lib.activemq.util.CommonUtils.createError;
 import static io.ballerina.lib.activemq.util.ModuleUtils.getModule;
 
-/**
- * Dispatches JMS messages to the Ballerina ActiveMQ service. This class manages the invocation
- * of service methods (onMessage and onError) in the Ballerina runtime using virtual threads for
- * concurrent message processing.
- *
- * @since 0.1.0
- */
+/** Dispatches JMS messages to the service; onMessage runs on the calling thread (ActiveMQ ties redelivery to it). */
 public class MessageDispatcher {
     private static final PrintStream ERR_OUT = System.err;
 
     private final Runtime ballerinaRuntime;
     private final Service nativeService;
     private final Session session;
+    private final SessionTransactionContext transactionContext;
     private final OnErrorCallback onErrorCallback = new OnErrorCallback();
 
     /**
@@ -63,47 +65,98 @@ public class MessageDispatcher {
      * @param ballerinaRuntime  the Ballerina runtime for invoking service methods
      * @param nativeService     the wrapped Ballerina service
      * @param session           the JMS session for creating caller objects
+     * @param sessionAckMode    the acknowledgement mode the session was created with
      */
-    MessageDispatcher(Runtime ballerinaRuntime, Service nativeService, Session session) {
+    MessageDispatcher(Runtime ballerinaRuntime, Service nativeService, Session session, int sessionAckMode) {
         this.ballerinaRuntime = ballerinaRuntime;
         this.nativeService = nativeService;
         this.session = session;
+        this.transactionContext = sessionAckMode == Session.SESSION_TRANSACTED
+                ? new SessionTransactionContext(session, new Object(), "service's session", true) : null;
+    }
+
+    /** Associates this dispatcher with its MessageReceiver, so a failing onError handler can stop delivery. */
+    public void setReceiver(MessageReceiver receiver) {
+        this.onErrorCallback.setReceiver(receiver);
     }
 
     /**
-     * Dispatches a JMS message to the Ballerina service's onMessage method. This method spawns a
-     * virtual thread to invoke the Ballerina service method asynchronously, allowing concurrent
-     * message processing.
-     *
-     * @param message        the JMS message to dispatch
-     * @param onMsgCallback  the callback to notify when message processing completes
+     * Dispatches a message to onMessage. If onMessage returns an error or panics, or the message can't be bound,
+     * the message is handed back, so it is redelivered and dead-lettered after maximumRedeliveries. A returned
+     * error and a binding failure go to onError; a panic is logged.
      */
-    public void onMessage(Message message, OnMsgCallback onMsgCallback) {
-        Thread.startVirtualThread(() -> {
-            try {
-                boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
-                StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, null);
-                Object[] params = getOnMessageParams(message);
-                Object result = ballerinaRuntime.callMethod(
-                        nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
-                onMsgCallback.notifySuccess(result);
-            } catch (BError e) {
-                onMsgCallback.notifyFailure(e);
-                onError(e);
-            } catch (JMSException e) {
-                onError(e);
+    public void onMessage(Message message) {
+        Throwable failure;
+        BError panic = null;
+        try {
+            boolean isConcurrentSafe = nativeService.isOnMessageMethodIsolated();
+            StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, null);
+            Object[] params = getOnMessageParams(message);
+            Object result = ballerinaRuntime.callMethod(
+                    nativeService.getConsumerService(), ON_MESSAGE_METHOD, metadata, params);
+            if (!(result instanceof BError bError)) {
+                return;
             }
-        });
+            failure = bError;
+        } catch (BError bError) {
+            failure = bError;
+            panic = bError;
+        } catch (JMSException | ActiveMQDatabindingException e) {
+            failure = e;
+        }
+        undoDelivery();
+        if (panic != null) {
+            panic.printStackTrace();
+        } else {
+            onError(failure);
+        }
+        throw new ActiveMQMessageProcessingException(failure);
     }
 
     /**
-     * Prepares the parameter array for invoking the Ballerina onMessage method. Matches parameters
-     * by type (Caller object or Message record) and populates them accordingly.
-     *
-     * @param message  the JMS message
-     * @return array of arguments for the Ballerina method invocation
-     * @throws JMSException if message conversion fails
+     * Hands back a message that onMessage failed on, so it is redelivered and dead-lettered after
+     * maximumRedeliveries. ActiveMQ only does this itself for auto-ack sessions, once onMessage throws; in
+     * transacted and client-ack sessions the next commit/acknowledge would otherwise remove it.
      */
+    private void undoDelivery() {
+        rollbackFailedDelivery();
+        try {
+            if (session.getAcknowledgeMode() == Session.CLIENT_ACKNOWLEDGE) {
+                session.recover();
+            }
+        } catch (JMSException e) {
+            ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());
+        }
+    }
+
+    /** Rolls back a transacted session after onMessage fails, so the next commit doesn't acknowledge the message. */
+    private void rollbackFailedDelivery() {
+        if (transactionContext == null) {
+            return;
+        }
+        try {
+            transactionContext.rollbackUnsettled();
+        } catch (JMSException e) {
+            ERR_OUT.println("Failed to roll back the message after a processing failure: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Thrown back to ActiveMQ so the message is handed back. It deliberately has no cause: once redeliveries run
+     * out, ActiveMQ sends this exception to the broker in the poison ack, and the broker closes the whole
+     * connection if it can't rebuild a cause, such as the ClassNotFoundException behind an untrusted
+     * ObjectMessage. The failure's description is kept in the message, which the broker records on the
+     * dead-lettered message as dlqDeliveryFailureCause.
+     */
+    private static final class ActiveMQMessageProcessingException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        ActiveMQMessageProcessingException(Throwable failure) {
+            super(String.valueOf(failure));
+        }
+    }
+
+    /** Builds the onMessage argument array, converting Message via the same typed binding receive() uses. */
     private Object[] getOnMessageParams(Message message) throws JMSException {
         Parameter[] parameters = this.nativeService.getOnMessageMethod().getParameters();
         Object[] args = new Object[parameters.length];
@@ -115,7 +168,12 @@ public class MessageDispatcher {
                     args[idx++] = getCaller();
                     break;
                 case TypeTags.RECORD_TYPE_TAG:
-                    args[idx++] = MessageMapper.toBallerinaMessage(message);
+                    BMap<BString, Object> bMessage =
+                            MessageMapper.toBallerinaMessage(message, (RecordType) referredType);
+                    if (transactionContext != null) {
+                        bMessage.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
+                    }
+                    args[idx++] = bMessage;
                     break;
                 default:
                     throw new IllegalStateException("Unsupported parameter type: " + referredType);
@@ -126,13 +184,15 @@ public class MessageDispatcher {
     }
 
     /**
-     * Creates a Ballerina Caller object with the JMS session attached as native data.
+     * Creates a Ballerina Caller object with its transaction context attached as native data.
      *
      * @return the Ballerina Caller object
      */
     private BObject getCaller() {
         BObject caller = ValueCreator.createObjectValue(getModule(), BCALLER_NAME);
-        caller.addNativeData(NATIVE_SESSION, session);
+        if (transactionContext != null) {
+            caller.addNativeData(NATIVE_TRANSACTION_CONTEXT, transactionContext);
+        }
         return caller;
     }
 
@@ -149,11 +209,11 @@ public class MessageDispatcher {
                 ERR_OUT.println("Unexpected error occurred while message processing: " + t.getMessage());
                 Optional<RemoteMethodType> onError = nativeService.getOnError();
                 if (onError.isEmpty()) {
-                    // No error handler defined in the service, print stack trace
                     t.printStackTrace();
                     return;
                 }
-                BError error = createError("Error", "Failed to fetch the message", t);
+                String message = t.getMessage() != null ? t.getMessage() : "Failed to fetch the message";
+                BError error = createError(ACTIVEMQ_ERROR, message, t);
                 boolean isConcurrentSafe = nativeService.isOnErrorMethodIsolated();
                 StrandMetadata metadata = new StrandMetadata(isConcurrentSafe, null);
                 Object result = ballerinaRuntime.callMethod(

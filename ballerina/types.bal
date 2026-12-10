@@ -16,24 +16,57 @@
 
 import ballerina/crypto;
 
-# Represents an ActiveMQ service object that can be attached to an `activemq:Listener`.
+# The ActiveMQ service type attached to a `classic:Listener` for asynchronous (push-based)
+# consumption.
+#
+# An attached service must declare a remote `onMessage` method and may optionally declare an
+# `onError` method. The accepted signatures are:
+# ```ballerina
+# remote function onMessage(classic:Message message) returns error?;
+# remote function onMessage(classic:Message message, classic:Caller caller) returns error?;
+# remote function onMessage(record {|*classic:Message; T payload;|} message) returns error?;
+# remote function onMessage(record {|*classic:Message; T payload;|} message, classic:Caller caller) returns error?;
+# remote function onError(classic:Error err) returns error?;
+# ```
+# Declaring a narrowed `payload` type (`T`) causes the message payload to be data-bound into that
+# type; declaring the base `classic:Message` type yields the raw payload as `anydata`.
+# The subscription (queue or topic) and consumer options are supplied via the
+# `@classic:ServiceConfig` annotation on the service.
 public type Service distinct service object {};
+
+# Represents a queue destination for point-to-point messaging.
+public type Queue record {|
+    # The name of the queue. Ignored when `temporary` is `true` — the broker assigns the name.
+    string queueName;
+    # Whether this is a connection-scoped temporary queue rather than a regular, named one.
+    boolean temporary = false;
+|};
+
+# Represents a topic destination for publish/subscribe messaging.
+public type Topic record {|
+    # The name of the topic. Ignored when `temporary` is `true` — the broker assigns the name.
+    string topicName;
+    # Whether this is a connection-scoped temporary topic rather than a regular, named one.
+    boolean temporary = false;
+|};
+
+# Represents a JMS destination.
+public type Destination Queue|Topic;
 
 # ActiveMQ broker connection configuration.
 #
-# + username - Username for broker authentication (must be provided with password)
-# + password - Password for broker authentication (must be provided with username)
-# + clientID - The JMS client ID to use for identifying this client connection. If not specified,
-#              a random UUID will be generated
+# + username - Username for broker authentication. Set it together with `password`
+# + password - Password for broker authentication. Set it together with `username`
+# + clientID - The JMS client ID for this connection. If not set here, in `properties`, or through
+#              `jms.clientID` in the URL, a random UUID is generated
 # + secureSocket - SSL/TLS encryption configurations for secure broker communication
 # + optimizeAcknowledgements - When enabled, optimizes acknowledgement processing for better
 #                              performance at the cost of potential duplicate messages
 # + setAlwaysSessionAsync - When enabled, all sessions will use asynchronous message delivery
 # + redeliveryPolicy - Configurations that control how failed messages are redelivered
 # + prefetchPolicy - Configurations that control how many messages are prefetched from the broker
-# + properties - Additional broker-specific connection properties as key-value pairs. Note: If the
-#                same property is configured in both this map and dedicated fields, the dedicated
-#                field value takes precedence
+# + properties - Additional broker-specific connection properties as key-value pairs. A dedicated
+#                field takes precedence over the same property in this map
 public type ConnectionConfiguration record {
     string username?;
     string password?;
@@ -45,6 +78,33 @@ public type ConnectionConfiguration record {
     RedeliveryPolicy redeliveryPolicy?;
     map<string> properties = {};
 };
+
+# Configuration for an ActiveMQ message producer.
+#
+# + transacted - Sends messages as part of a `transaction` block. They are delivered on commit and
+#                discarded on rollback
+# + destination - The default destination (queue or topic) to publish to. Can be omitted and/or
+#                 overridden per call via the `destination` parameter of `MessageProducer.send()`
+public type ProducerConfiguration record {|
+    *ConnectionConfiguration;
+    boolean transacted = false;
+    Destination destination?;
+|};
+
+# Configuration for an ActiveMQ message consumer.
+#
+# + ackMode - Specifies how messages received by the session will be acknowledged
+# + destination - The queue or topic to consume messages from, fixed for this consumer's lifetime
+# + messageSelector - JMS message selector expression to filter messages. Only messages with
+#                      properties matching the selector are delivered. For example, to receive only
+#                      messages with property `priority` set to `'high'`, use: `"priority = 'high'"`.
+#                      If not set, all messages from the destination will be delivered.
+public type ConsumerConfiguration record {|
+    *ConnectionConfiguration;
+    AcknowledgementMode ackMode = AUTO_ACKNOWLEDGE;
+    Destination destination;
+    string messageSelector?;
+|};
 
 # Configurations for message prefetching behavior. Prefetching allows the broker to send messages
 # to the consumer before they are explicitly requested, improving throughput by reducing network
@@ -66,11 +126,35 @@ public type PrefetchPolicy record {|
 
 # Configurations for secure communication with the ActiveMQ broker.
 #
-# + cert - Configurations associated with `crypto:TrustStore` or single certificate file that the client trusts
-# + key - Configurations associated with `crypto:KeyStore` or combination of certificate and private key of the client
+# + cert - Configurations associated with `TrustStore` or single certificate file that the client trusts
+# + key - Configurations associated with `KeyStore` or combination of certificate and private key of the client
 public type SecureSocket record {|
-    crypto:TrustStore|string cert;
-    crypto:KeyStore|CertKey key?;
+    TrustStore|string cert;
+    KeyStore|CertKey key?;
+|};
+
+# Java KeyStore format.
+public const JKS = "jks";
+# PKCS12 format.
+public const PKCS12 = "pkcs12";
+
+# Represents the supported SSL store formats.
+public type SslStoreFormat JKS|PKCS12;
+
+# Represents a trust store containing trusted CA certificates.
+#
+# + format - The format of the truststore file
+public type TrustStore record {|
+    *crypto:TrustStore;
+    SslStoreFormat format = JKS;
+|};
+
+# Represents a key store containing the client's private key and certificate.
+#
+# + format - The format of the keystore file
+public type KeyStore record {|
+    *crypto:KeyStore;
+    SslStoreFormat format = JKS;
 |};
 
 # Represents a combination of certificate, private key, and private key password if encrypted.
@@ -84,67 +168,78 @@ public type CertKey record {|
     string keyPassword?;
 |};
 
-# Represents a message received from an ActiveMQ broker.
+# The message settings that a sender can set.
 #
-# + messageId - Unique identifier assigned to the message by the JMS provider
-# + timestamp - The time when the message was handed to the provider to be sent (in milliseconds
-#               since epoch)
-# + correlationId - Optional identifier used to correlate this message with another (typically used
-#                   in request-reply patterns)
-# + replyTo - Name of the queue or topic where replies should be sent (used in
-#             request-reply patterns)
-# + destination - The destination (queue or topic name) where the message was sent
-# + persistent - Message delivery mode: true for persistent (survives broker restarts), false for
-#                non-persistent (faster but may be lost on broker failure)
-# + redelivered - Indicates whether this message is being redelivered after a previous delivery
-#                 attempt failed
-# + 'type - Message type identifier string (provider-specific or application-defined) used for
-#           message classification and filtering
+# + correlationId - Identifier used to correlate this message with another
+# + replyTo - Queue or topic where replies should be sent
+# + persistent - `true` to survive broker restarts, `false` to send faster without persistence
+# + 'type - Application-defined message type, used for classification and filtering
 # + expiry - Timestamp (in milliseconds since epoch) when the message expires, or 0 if it doesn't
 #            expire
-# + deliveryTime - The earliest time when the message can be delivered to a consumer (in
-#                  milliseconds since epoch), or 0 if no delivery delay
-# + priority - Message priority level (0-9, where 0-4 is normal priority and 5-9 is expedited
-#              priority)
-# + userId - Identifier of the user who sent the message (if available from the broker)
-# + format - Format identifier of the message payload (e.g., "text", "binary", "json")
-# + properties - Application-specific custom properties attached to the message
-# + payload - The message content as a byte array
-# + scheduledDelay - Delay in milliseconds before the broker first delivers the message.
-#                   Requires `schedulerSupport="true"` in the ActiveMQ broker configuration.
-# + scheduledPeriod - Period in milliseconds between successive redeliveries. Use together
-#                    with `scheduledRepeat` for periodic delivery.
-# + scheduledRepeat - Number of additional deliveries after the first. Use `-1` for
-#                    infinite repetition. Requires `scheduledPeriod` to be set.
-# + scheduledCron - Cron expression controlling the delivery schedule
-#                  (for example, `"0 0 12 * * ?"`). Overrides delay/period/repeat when set.
-#                  Requires the broker scheduler to be enabled.
-public type Message record {|
-    string messageId;
-    int timestamp?;
+# + priority - Message priority level (0-9, where 0-4 is normal and 5-9 is expedited)
+# + properties - Application-specific properties attached to the message. A `byte[]` value is
+#                dropped with a logged warning on send, because JMS message properties don't
+#                support byte arrays
+# + scheduledDelay - Delay in milliseconds before the first delivery. Scheduling requires
+#                    `schedulerSupport="true"` in the broker configuration
+# + scheduledPeriod - Period in milliseconds between deliveries
+# + scheduledRepeat - Number of additional deliveries after the first. `-1` repeats forever. Requires
+#                     `scheduledPeriod`
+# + scheduledCron - Cron expression in the five-field format (e.g., `"0 12 * * *"` for every day at 12:00).
+#                   The other schedule settings then apply each time it fires
+public type SendOptions record {|
     string correlationId?;
-    string replyTo?;
-    string destination?;
+    Destination replyTo?;
     boolean persistent?;
-    boolean redelivered?;
     string 'type?;
     int expiry?;
-    int deliveryTime?;
     int priority?;
-    string userId?;
-    string format?;
-    map<anydata> properties?;
-    byte[] payload;
+    map<Property> properties?;
     int scheduledDelay?;
     int scheduledPeriod?;
     int scheduledRepeat?;
     string scheduledCron?;
 |};
 
+# Represents a message received from an ActiveMQ broker.
+#
+# + messageId - Unique identifier assigned to the message by the JMS provider
+# + timestamp - The time when the message was handed to the provider to be sent (in milliseconds
+#               since epoch)
+# + destination - Queue or topic where the message was sent
+# + redelivered - Indicates whether this message is being redelivered after a previous delivery
+#                 attempt failed
+# + deliveryTime - The earliest time when the message can be delivered to a consumer (in
+#                  milliseconds since epoch), or 0 if no delivery delay
+# + userId - Identifier of the user who sent the message (if available from the broker)
+# + format - Format identifier of the message payload: "text" for a `TextMessage`, "binary" for a
+#            `BytesMessage`, or "unknown" otherwise
+# + payload - The message content. It's `byte[]` for a `TextMessage` or `BytesMessage` and
+#             `map<classic:Property>` for a `MapMessage`, unless narrowed via
+#             `MessageConsumer.receive`'s `typedesc<Message> T` parameter or the `onMessage` parameter
+public type Message record {|
+    *SendOptions;
+    string messageId?;
+    int timestamp?;
+    Destination destination?;
+    boolean redelivered?;
+    int deliveryTime?;
+    string userId?;
+    string format?;
+    anydata payload;
+|};
+
+# Represents the allowed value types for a JMS message property, and for a typed `MapMessage` entry.
+# A `byte[]` value is supported only as a `MapMessage` entry. As a message property, it is dropped
+# with a logged warning on send.
+public type Property boolean|int|byte|float|string|byte[];
+
 # Defines the supported JMS message consumer types for ActiveMQ topic subscriptions.
 public enum ConsumerType {
     # Durable subscriber - Subscription persists even when the client disconnects. Messages
-    # published while the subscriber is offline will be delivered when it reconnects.
+    # published while the subscriber is offline will be delivered when it reconnects with the
+    # same `clientID` and `subscriberName`. Set a stable `clientID` on the listener, because the
+    # generated default changes on every start and the subscription would not be resumed.
     DURABLE,
     # Default (non-durable) consumer - Subscription exists only while the client is connected.
     # Messages published while the consumer is disconnected are not delivered.
@@ -153,8 +248,8 @@ public enum ConsumerType {
 
 # Defines the JMS session acknowledgement modes.
 public enum AcknowledgementMode {
-    # Indicates that the session will use a local transaction which may subsequently be
-    # committed or rolled back by calling the session's `commit` or `rollback` methods.
+    # Indicates that the session uses a local transaction. Settle it with a `transaction` block, or
+    # with the `commit` and `rollback` methods outside one.
     SESSION_TRANSACTED,
     # Indicates that the session automatically acknowledges a client's receipt of a message
     # either when the session has successfully returned from a call to `receive` or when the
@@ -167,18 +262,22 @@ public enum AcknowledgementMode {
     # Indicates that the session lazily acknowledges the delivery of messages. This is likely to
     # result in the delivery of some duplicate messages if the JMS provider fails, so it should
     # only be used by consumers that can tolerate duplicate messages. Use of this mode can reduce
-    # session overhead by minimizing the work the session does to prevent duplicates.
+    # session overhead by minimizing the work the session does to prevent duplicates. A `Listener`
+    # service on a topic acknowledges each message as in `AUTO_ACKNOWLEDGE` instead, because ActiveMQ
+    # can't redeliver a lazily acknowledged topic message that `onMessage` fails on.
     DUPS_OK_ACKNOWLEDGE
 }
 
 # Configurations for message redelivery behavior. RedeliveryPolicy defines how messages are
-# redelivered when they are rolled back. This can be set at the connection level or per consumer.
-# The consumer level redelivery policy overrides the connection level redelivery policy.
+# redelivered when they are rolled back, recovered, or handed back after a failed `onMessage`.
+# This can be set at the connection level or per service.
+# The service level redelivery policy overrides the connection level redelivery policy.
 #
 # + collisionAvoidancePercent - Percentage of randomness (0-100) to apply to redelivery delays to
 #                               avoid collision when multiple consumers retry simultaneously
 # + maximumRedeliveries - The maximum number of times to redeliver a message before it is
-#                         considered a poison message and moved to a dead letter queue
+#                         considered a poison message. By default, the broker then moves a
+#                         persistent message to `ActiveMQ.DLQ` and discards a non-persistent one
 # + maximumRedeliveryDelay - The maximum delay (in milliseconds) between redelivery attempts. This
 #                            helps to cap the delay when using exponential backoff
 # + initialRedeliveryDelay - The initial delay (in milliseconds) before the first redelivery
@@ -188,7 +287,8 @@ public enum AcknowledgementMode {
 # + useExponentialBackOff - When enabled, increases the delay between redelivery attempts
 #                           exponentially using the backOffMultiplier
 # + backOffMultiplier - Multiplier applied to the delay on each redelivery when exponential backoff
-#                       is enabled (e.g., 5.0 means each retry delay is 5x the previous)
+#                       is enabled (e.g., 5.0 means each retry delay is 5x the previous). Has no
+#                       effect at 1.0 or below
 # + redeliveryDelay - The base delay (in milliseconds) between redelivery attempts
 # + preDispatchCheck - When enabled, checks the dispatch policy before redelivering a message
 public type RedeliveryPolicy record {|
@@ -210,17 +310,12 @@ public type RedeliveryPolicy record {|
 #                     properties matching the selector are delivered. For example, to receive only
 #                     messages with property `priority` set to `'high'`, use: `"priority = 'high'"`.
 #                     If not set, all messages from the destination will be delivered.
-# + pollingInterval - The interval (in seconds) between polling attempts for new messages
-# + receiveTimeout - The timeout (in seconds) to wait for a message when polling. If no message
-#                    arrives within this time, the receive operation returns without a message.
 # + exclusive - When enabled, only this consumer can consume messages from the destination,
 #               preventing other consumers from receiving messages from the same destination
 # + redeliveryPolicy - Configurations for message redelivery behavior when messages fail processing
 type CommonSubscriptionConfig record {|
     AcknowledgementMode sessionAckMode = AUTO_ACKNOWLEDGE;
     string messageSelector?;
-    decimal pollingInterval = 10;
-    decimal receiveTimeout = 5;
     boolean exclusive = false;
     RedeliveryPolicy redeliveryPolicy?;
 |};
@@ -236,13 +331,15 @@ public type QueueConfig record {|
 # Configuration for an ActiveMQ topic subscription.
 #
 # + topicName - The name of the topic to subscribe to
-# + noLocal - When enabled, messages published to the topic using this session's connection, or any
-#             other connection with the same client identifier, will not be delivered to this
-#             subscriber (useful to avoid receiving your own messages)
+# + noLocal - When enabled, messages published to the topic on this listener's own connection are
+#             not delivered to this subscriber. Each connector client opens its own connection,
+#             so messages sent through a `classic:MessageProducer` are still delivered, even with
+#             the same client identifier
 # + consumerType - The message consumer type (DURABLE or DEFAULT). Use DURABLE for subscriptions
 #                  that should persist when the client disconnects.
 # + subscriberName - The name used to identify a durable subscription (required for DURABLE
-#                    consumer type)
+#                    consumer type). Set a stable `clientID` on the listener as well, because
+#                    the subscription is identified by both values
 public type TopicConfig record {|
     *CommonSubscriptionConfig;
     string topicName;
@@ -251,8 +348,8 @@ public type TopicConfig record {|
     string subscriberName?;
 |};
 
-# The service configuration type for the `activemq:Service`.
+# The service configuration type for the `classic:Service`.
 public type ServiceConfiguration QueueConfig|TopicConfig;
 
-# Annotation to configure the `activemq:Service`.
+# Annotation to configure the `classic:Service`.
 public annotation ServiceConfiguration ServiceConfig on service;

@@ -71,13 +71,13 @@ allprojects {
 
 if (tasks.names.contains('build')) {
     tasks.named('build') {
-        dependsOn(":activemq-native:build")
-        dependsOn(":activemq-ballerina:build")
+        dependsOn(":activemq.classic-native:build")
+        dependsOn(":activemq.classic-ballerina:build")
     }
 } else {
     tasks.register('build') {
-        dependsOn(":activemq-native:build")
-        dependsOn(":activemq-ballerina:build")
+        dependsOn(":activemq.classic-native:build")
+        dependsOn(":activemq.classic-ballerina:build")
     }
 }
 

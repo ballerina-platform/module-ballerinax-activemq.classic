@@ -16,25 +16,21 @@
 
 import ballerina/lang.runtime;
 import ballerina/test;
+import ballerina/time;
 
-// Dedicated listener for client integration tests that need a subscriber (topic tests).
 listener Listener clientTestListener = check new Listener(BROKER_URL);
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 1: Basic send and receive on a queue
-// ─────────────────────────────────────────────────────────────────────────────
 
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientSendAndReceiveFromQueue() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->send("client.test.basic.queue", {
-        messageId: "basic-1",
-        payload: "Hello ActiveMQ".toBytes()
-    });
-    Message? received = check mqClient->receiveMessage("client.test.basic.queue", 5000);
-    check mqClient->close();
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("Hello ActiveMQ".toBytes(), {queueName: "client.test.basic.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.test.basic.queue"});
+    record {|*Message; byte[] payload;|}? received = check consumer->receive(5000);
+    check consumer->close();
     test:assertTrue(received is Message, "should receive the sent message");
     if received is Message {
         string content = check string:fromBytes(received.payload);
@@ -42,70 +38,55 @@ isolated function testClientSendAndReceiveFromQueue() returns error? {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 2: receiveMessage returns () when queue is empty within timeout
-// ─────────────────────────────────────────────────────────────────────────────
-
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientReceiveReturnsNilOnTimeout() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    Message? received = check mqClient->receiveMessage("client.test.empty.queue", 1000);
-    check mqClient->close();
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.test.empty.queue"});
+    Message? received = check consumer->receive(1000);
+    check consumer->close();
     test:assertTrue(received is (), "should return nil when no message arrives in timeout");
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 3: Multiple messages are received in the order they were sent
-// ─────────────────────────────────────────────────────────────────────────────
 
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientMultipleMessages() returns error? {
-    Client mqClient = check new (BROKER_URL);
+    MessageProducer producer = check new (BROKER_URL);
     string[] payloads = ["First", "Second", "Third"];
     foreach string p in payloads {
-        check mqClient->send("client.test.multi.queue", {
-            messageId: p,
-            payload: p.toBytes()
-        });
+        check producer->send(p.toBytes(), {queueName: "client.test.multi.queue"});
     }
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.test.multi.queue"});
     string[] received = [];
-    Message? msg = check mqClient->receiveMessage("client.test.multi.queue", 3000);
+    record {|*Message; byte[] payload;|}? msg = check consumer->receive(3000);
     while msg is Message {
         received.push(check string:fromBytes(msg.payload));
-        msg = check mqClient->receiveMessage("client.test.multi.queue", 2000);
+        msg = check consumer->receive(2000);
     }
-    check mqClient->close();
+    check consumer->close();
     test:assertEquals(received.length(), 3, "should receive all 3 sent messages");
     test:assertEquals(received, payloads, "messages should arrive in send order");
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 4: JMS headers and custom properties survive the send/receive roundtrip
-// ─────────────────────────────────────────────────────────────────────────────
 
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientMessageFieldsRoundtrip() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->send("client.test.fields.queue", {
-        messageId: "fields-1",
-        payload: "Roundtrip payload".toBytes(),
-        correlationId: "corr-abc-123",
-        'type: "TestOrder",
-        persistent: true,
-        priority: 7,
-        properties: {
-            "category": "electronics",
-            "region": "APAC"
-        }
-    });
-    Message? received = check mqClient->receiveMessage("client.test.fields.queue", 5000);
-    check mqClient->close();
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("Roundtrip payload".toBytes(), {queueName: "client.test.fields.queue"},
+            correlationId = "corr-abc-123", 'type = "TestOrder", persistent = true, priority = 7,
+            properties = {
+                "category": "electronics",
+                "region": "APAC"
+            });
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.test.fields.queue"});
+    Message? received = check consumer->receive(5000);
+    check consumer->close();
     test:assertTrue(received is Message, "should receive message");
     if received is Message {
         test:assertEquals(received.correlationId, "corr-abc-123", "correlationId should roundtrip");
@@ -114,38 +95,52 @@ isolated function testClientMessageFieldsRoundtrip() returns error? {
         test:assertTrue(persistent is boolean && persistent == true, "persistent should be true");
         int? priority = received.priority;
         test:assertTrue(priority is int && priority >= 7, "priority should be preserved");
-        map<anydata>? props = received.properties;
-        test:assertTrue(props is map<anydata>, "custom properties should be present");
-        if props is map<anydata> {
+        map<Property>? props = received.properties;
+        test:assertTrue(props is map<Property>, "custom properties should be present");
+        if props is map<Property> {
             test:assertEquals(props["category"], "electronics");
             test:assertEquals(props["region"], "APAC");
         }
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 5: Persistent and non-persistent delivery modes are reflected in received
-//         messages
-// ─────────────────────────────────────────────────────────────────────────────
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientPriorityZeroRoundtrips() returns error? {
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send(
+            "priority zero payload".toBytes(), {queueName: "client.test.priorityzero.queue"}, priority = 0);
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.test.priorityzero.queue"});
+    Message? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "should receive message");
+    if received is Message {
+        test:assertEquals(received.priority, 0, "priority 0 should round-trip, not be dropped as absent");
+    }
+}
 
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientPersistenceField() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->send("client.test.persist.queue", {
-        messageId: "p-1",
-        payload: "persistent".toBytes(),
-        persistent: true
-    });
-    check mqClient->send("client.test.nonpersist.queue", {
-        messageId: "np-1",
-        payload: "non-persistent".toBytes(),
-        persistent: false
-    });
-    Message? pMsg = check mqClient->receiveMessage("client.test.persist.queue", 3000);
-    Message? npMsg = check mqClient->receiveMessage("client.test.nonpersist.queue", 3000);
-    check mqClient->close();
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("persistent".toBytes(), {queueName: "client.test.persist.queue"}, persistent = true);
+    check producer->send(
+            "non-persistent".toBytes(), {queueName: "client.test.nonpersist.queue"}, persistent = false);
+    check producer->close();
+
+    MessageConsumer persistConsumer = check new (BROKER_URL, destination = {queueName: "client.test.persist.queue"});
+    Message? pMsg = check persistConsumer->receive(3000);
+    check persistConsumer->close();
+
+    MessageConsumer nonpersistConsumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.nonpersist.queue"});
+    Message? npMsg = check nonpersistConsumer->receive(3000);
+    check nonpersistConsumer->close();
+
     test:assertTrue(pMsg is Message, "persistent message should be received");
     test:assertTrue(npMsg is Message, "non-persistent message should be received");
     if pMsg is Message {
@@ -156,35 +151,27 @@ isolated function testClientPersistenceField() returns error? {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 6: replyTo header is preserved and returned as a destination string
-// ─────────────────────────────────────────────────────────────────────────────
-
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientReplyToField() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->send("client.test.replyto.queue", {
-        messageId: "rr-1",
-        payload: "Request".toBytes(),
-        replyTo: "client.test.reply.queue"
-    });
-    Message? received = check mqClient->receiveMessage("client.test.replyto.queue", 5000);
-    check mqClient->close();
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("Request".toBytes(), {queueName: "client.test.replyto.queue"},
+            replyTo = {queueName: "client.test.reply.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.test.replyto.queue"});
+    Message? received = check consumer->receive(5000);
+    check consumer->close();
     test:assertTrue(received is Message, "should receive message with replyTo set");
     if received is Message {
-        string? replyTo = received.replyTo;
-        test:assertTrue(replyTo is string, "replyTo should be present");
-        // ActiveMQ serialises queue destinations as "queue://name"
-        test:assertTrue((<string>replyTo).includes("client.test.reply.queue"),
-            "replyTo should contain the original queue name");
+        Destination? replyTo = received.replyTo;
+        test:assertTrue(replyTo is Queue, "replyTo should be a queue destination");
+        if replyTo is Queue {
+            test:assertEquals(replyTo.queueName, "client.test.reply.queue");
+        }
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 7: Client can publish to a JMS topic; a Listener service receives it
-// ─────────────────────────────────────────────────────────────────────────────
 
 isolated int clientTopicReceivedCount = 0;
 
@@ -194,9 +181,7 @@ isolated int clientTopicReceivedCount = 0;
 isolated function testClientSendToTopic() returns error? {
     lock { clientTopicReceivedCount = 0; }
     Service topicSvc = @ServiceConfig {
-        topicName: "client.test.topic",
-        pollingInterval: 1,
-        receiveTimeout: 1
+        topicName: "client.test.topic"
     } service object {
         remote function onMessage(Message message) returns error? {
             lock {
@@ -205,98 +190,103 @@ isolated function testClientSendToTopic() returns error? {
         }
     };
     check clientTestListener.attach(topicSvc, "client-topic-svc");
-    // Allow the subscriber to fully register before the producer sends.
     runtime:sleep(2);
 
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->send("topic://client.test.topic", {
-        messageId: "topic-msg-1",
-        payload: "Topic message from Client".toBytes()
-    });
-    check mqClient->close();
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("Topic message from producer".toBytes(), {topicName: "client.test.topic"});
+    check producer->close();
 
     runtime:sleep(2);
     lock {
         test:assertEquals(clientTopicReceivedCount, 1,
-            "listener service should receive the message published by Client to a topic");
+            "listener service should receive the message published by the producer to a topic");
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 8: Calling send after close() returns an Error
-// ─────────────────────────────────────────────────────────────────────────────
 
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientClose() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->close();
-    Error? result = mqClient->send("client.test.close.queue", {
-        messageId: "after-close",
-        payload: "should fail".toBytes()
-    });
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->close();
+    Error? result = producer->send("should fail".toBytes(), {queueName: "client.test.close.queue"});
     test:assertTrue(result is Error, "send after close should return an Error");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 9: messageId, timestamp, and destination are populated by the broker
-// ─────────────────────────────────────────────────────────────────────────────
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendToEmptyTopicName() returns error? {
+    MessageProducer producer = check new (BROKER_URL);
+    Error? result = producer->send("empty topic name", {topicName: ""});
+    check producer->close();
+    test:assertTrue(result is Error, "sending to an empty topic name should return an Error, not panic");
+    if result is Error {
+        test:assertEquals(result.message(),
+            "Failed to send message: Invalid destination name: a non-empty name is required");
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendWithEmptyPropertyName() returns error? {
+    MessageProducer producer = check new (BROKER_URL);
+    Error? result = producer->send("empty property name", {queueName: "client.test.empty.property.queue"},
+            properties = {"": "invalid-property-name"});
+    check producer->close();
+    test:assertTrue(result is Error, "sending with an empty property name should return an Error, not panic");
+    if result is Error {
+        test:assertEquals(result.message(), "Failed to send message: Property name cannot be empty or null");
+    }
+}
 
 @test:Config {
     groups: ["client"]
 }
 isolated function testClientBrokerPopulatedFields() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->send("client.test.broker.fields.queue", {
-        messageId: "sent-id",
-        payload: "Broker fields test".toBytes()
-    });
-    Message? received = check mqClient->receiveMessage("client.test.broker.fields.queue", 5000);
-    check mqClient->close();
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("Broker fields test".toBytes(), {queueName: "client.test.broker.fields.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.broker.fields.queue"});
+    Message? received = check consumer->receive(5000);
+    check consumer->close();
     test:assertTrue(received is Message, "should receive message");
     if received is Message {
-        // Broker assigns its own message ID
-        test:assertTrue(received.messageId.length() > 0, "broker-assigned messageId should be present");
-        // Broker sets the timestamp at send time
+        test:assertTrue(received.messageId is string, "broker-assigned messageId should be present");
+        test:assertTrue((<string>received.messageId).length() > 0, "broker-assigned messageId should be non-empty");
         int? timestamp = received.timestamp;
         test:assertTrue(timestamp is int && timestamp > 0, "broker-assigned timestamp should be > 0");
-        // Destination should reflect where the message landed
-        string? destination = received.destination;
-        test:assertTrue(destination is string, "destination should be present");
-        test:assertTrue((<string>destination).includes("client.test.broker.fields.queue"),
-            "destination should contain the queue name");
+        Destination? destination = received.destination;
+        test:assertTrue(destination is Queue, "destination should be a queue destination");
+        if destination is Queue {
+            test:assertEquals(destination.queueName, "client.test.broker.fields.queue");
+        }
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 10: receiveMessage with a message selector — only matching messages returned
-// ─────────────────────────────────────────────────────────────────────────────
 
 @test:Config {
     groups: ["client", "selector"]
 }
 isolated function testClientReceiveWithSelector() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    // Send two messages: one with region=APAC and one with region=EMEA.
-    check mqClient->send("client.test.selector.queue", {
-        messageId: "sel-apac",
-        payload: "APAC order".toBytes(),
-        properties: {"region": "APAC"}
-    });
-    check mqClient->send("client.test.selector.queue", {
-        messageId: "sel-emea",
-        payload: "EMEA order".toBytes(),
-        properties: {"region": "EMEA"}
-    });
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("APAC order".toBytes(), {queueName: "client.test.selector.queue"},
+            properties = {"region": "APAC"});
+    check producer->send("EMEA order".toBytes(), {queueName: "client.test.selector.queue"},
+            properties = {"region": "EMEA"});
+    check producer->close();
 
-    // Receive with selector — should get only APAC even though EMEA arrived first.
-    Message? apacMsg = check mqClient->receiveMessage(
-        "client.test.selector.queue", 5000, "region = 'APAC'");
-    // Drain the EMEA message that was skipped.
-    Message? emeaMsg = check mqClient->receiveMessage(
-        "client.test.selector.queue", 3000, "region = 'EMEA'");
-    check mqClient->close();
+    MessageConsumer apacConsumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.selector.queue"}, messageSelector = "region = 'APAC'");
+    record {|*Message; byte[] payload;|}? apacMsg = check apacConsumer->receive(5000);
+    check apacConsumer->close();
+
+    MessageConsumer emeaConsumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.selector.queue"}, messageSelector = "region = 'EMEA'");
+    Message? emeaMsg = check emeaConsumer->receive(3000);
+    check emeaConsumer->close();
 
     test:assertTrue(apacMsg is Message, "should receive the APAC message via selector");
     if apacMsg is Message {
@@ -306,212 +296,377 @@ isolated function testClientReceiveWithSelector() returns error? {
     test:assertTrue(emeaMsg is Message, "EMEA message should also be receivable with its selector");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 11: receiveMessage without selector still works (backward compat)
-// ─────────────────────────────────────────────────────────────────────────────
-
 @test:Config {
     groups: ["client", "selector"]
 }
 isolated function testClientReceiveWithoutSelector() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    check mqClient->send("client.test.no.selector.queue", {
-        messageId: "no-sel-1",
-        payload: "no selector".toBytes()
-    });
-    Message? msg = check mqClient->receiveMessage("client.test.no.selector.queue", 5000);
-    check mqClient->close();
-    test:assertTrue(msg is Message, "receiveMessage without selector should still work");
-}
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("no selector".toBytes(), {queueName: "client.test.no.selector.queue"});
+    check producer->close();
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 12: Transaction — commit delivers all messages atomically
-// ─────────────────────────────────────────────────────────────────────────────
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.no.selector.queue"});
+    Message? msg = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(msg is Message, "receive without a configured selector should still work");
+}
 
 @test:Config {
-    groups: ["client", "transaction"]
-}
-isolated function testClientTransactionCommit() returns error? {
-    Client mqClient = check new (BROKER_URL);
-
-    Transaction tx = check mqClient->'transaction();
-    check tx->send("client.tx.commit.queue", {
-        messageId: "tx-1",
-        payload: "tx message 1".toBytes()
-    });
-    check tx->send("client.tx.commit.queue", {
-        messageId: "tx-2",
-        payload: "tx message 2".toBytes()
-    });
-    check tx->'commit();
-    check tx->close();
-
-    // Both messages must now be visible.
-    Message? msg1 = check mqClient->receiveMessage("client.tx.commit.queue", 5000);
-    Message? msg2 = check mqClient->receiveMessage("client.tx.commit.queue", 5000);
-    check mqClient->close();
-
-    test:assertTrue(msg1 is Message, "first committed message should be received");
-    test:assertTrue(msg2 is Message, "second committed message should be received");
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 13: Transaction — rollback discards all messages
-// ─────────────────────────────────────────────────────────────────────────────
-
-@test:Config {
-    groups: ["client", "transaction"]
-}
-isolated function testClientTransactionRollback() returns error? {
-    Client mqClient = check new (BROKER_URL);
-
-    Transaction tx = check mqClient->'transaction();
-    check tx->send("client.tx.rollback.queue", {
-        messageId: "tx-rb-1",
-        payload: "will be discarded".toBytes()
-    });
-    check tx->'rollback();
-    check tx->close();
-
-    // Queue must be empty — rollback discarded the message.
-    Message? msg = check mqClient->receiveMessage("client.tx.rollback.queue", 2000);
-    check mqClient->close();
-    test:assertTrue(msg is (), "rolled-back message must not be delivered");
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 14: Transaction — close without commit implicitly rolls back
-// ─────────────────────────────────────────────────────────────────────────────
-
-@test:Config {
-    groups: ["client", "transaction"]
-}
-isolated function testClientTransactionCloseRollsBack() returns error? {
-    Client mqClient = check new (BROKER_URL);
-
-    Transaction tx = check mqClient->'transaction();
-    check tx->send("client.tx.close.queue", {
-        messageId: "tx-close-1",
-        payload: "implicit rollback".toBytes()
-    });
-    check tx->close(); // close without commit — broker must discard the message
-
-    Message? msg = check mqClient->receiveMessage("client.tx.close.queue", 2000);
-    check mqClient->close();
-    test:assertTrue(msg is (), "closing a transaction without committing must roll back");
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 15: sendRequest — responder sends reply to JMSReplyTo; caller receives it
-// ─────────────────────────────────────────────────────────────────────────────
-
-isolated int rrResponderCount = 0;
-
-@test:Config {
-    groups: ["client", "request-reply"]
-}
-function testClientSendRequest() returns error? {
-    lock { rrResponderCount = 0; }
-
-    // Responder: receives requests and sends a reply to the replyTo destination,
-    // echoing the request's correlationId so the caller can match the reply.
-    Listener responderListener = check new (BROKER_URL);
-    Service responderSvc = @ServiceConfig {
-        queueName: "client.rr.request.queue",
-        pollingInterval: 1,
-        receiveTimeout: 2
-    } service object {
-        remote function onMessage(Message message) returns error? {
-            lock { rrResponderCount += 1; }
-            string? replyTo = message.replyTo;
-            if replyTo is string {
-                Client responder = check new (BROKER_URL);
-                check responder->send(replyTo, {
-                    messageId: "rr-reply-1",
-                    correlationId: message.correlationId,
-                    payload: "Reply: received".toBytes()
-                });
-                check responder->close();
-            }
-        }
-    };
-    check responderListener.attach(responderSvc, "rr-responder-svc");
-    check responderListener.'start();
-
-    runtime:sleep(1);
-
-    error? testError = ();
-    Message? reply = ();
-    do {
-        Client requester = check new (BROKER_URL);
-        // Use correlationId (a JMS header) to tag the request for matching with the reply.
-        reply = check requester->sendRequest("client.rr.request.queue", {
-            messageId: "rr-req-1",
-            correlationId: "rr-corr-id-001",
-            payload: "Request".toBytes()
-        }, 10000);
-        check requester->close();
-    } on fail error e {
-        testError = e;
-    }
-
-    check responderListener.gracefulStop();
-
-    if testError is error {
-        return testError;
-    }
-    test:assertTrue(reply is Message, "sendRequest should receive a reply within the timeout");
-    if reply is Message {
-        string content = check string:fromBytes(reply.payload);
-        test:assertEquals(content, "Reply: received", "reply payload should match what the responder sent");
-        test:assertEquals(reply.correlationId, "rr-corr-id-001",
-            "reply correlationId should echo the request correlationId");
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 16: sendRequest — returns () when no responder replies within timeout
-// ─────────────────────────────────────────────────────────────────────────────
-
-@test:Config {
-    groups: ["client", "request-reply"]
-}
-isolated function testClientSendRequestTimeout() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    // Nobody is listening on this queue, so the reply never arrives.
-    Message? reply = check mqClient->sendRequest("client.rr.nobody.queue", {
-        messageId: "rr-timeout-1",
-        payload: "orphan request".toBytes()
-    }, 1500);
-    check mqClient->close();
-    test:assertTrue(reply is (), "sendRequest should return () when no reply arrives within the timeout");
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Test 17: Scheduled delivery — fields are accepted without error
-// (Full delay verification requires schedulerSupport="true" in activemq.xml)
-// ─────────────────────────────────────────────────────────────────────────────
-
-@test:Config {
-    groups: ["client", "scheduler"],
-    enable: false
+    groups: ["client", "scheduler"]
 }
 function testClientScheduledDelivery() returns error? {
-    Client mqClient = check new (BROKER_URL);
-    // Schedule delivery 4 seconds in the future.
-    check mqClient->send("client.scheduled.queue", {
-        messageId: "sched-1",
-        payload: "scheduled message".toBytes(),
-        scheduledDelay: 4000
-    });
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send(
+            "scheduled message".toBytes(), {queueName: "client.scheduled.queue"}, scheduledDelay = 4000);
+    check producer->close();
 
-    // Immediate receive must time out — message is not yet due.
-    Message? early = check mqClient->receiveMessage("client.scheduled.queue", 1000);
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.scheduled.queue"});
+    Message? early = check consumer->receive(1000);
     test:assertTrue(early is (), "message should not be delivered before the scheduled delay");
 
-    // Wait for the scheduler to release the message.
     runtime:sleep(6);
-    Message? msg = check mqClient->receiveMessage("client.scheduled.queue", 3000);
-    check mqClient->close();
+    Message? msg = check consumer->receive(3000);
+    check consumer->close();
     test:assertTrue(msg is Message, "message should be delivered after the scheduled delay");
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientPropertyTypesRoundtrip() returns error? {
+    MessageProducer producer = check new (BROKER_URL);
+    byte byteProp = 200;
+    check producer->send("property types".toBytes(), {queueName: "client.test.propertytypes.queue"},
+            properties = {
+                "strProp": "hello",
+                "intProp": 42,
+                "boolProp": true,
+                "floatProp": 3.5,
+                "byteProp": byteProp
+            });
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.propertytypes.queue"});
+    Message? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "should receive the message");
+    if received is Message {
+        map<Property>? props = received.properties;
+        test:assertTrue(props is map<Property>, "properties should be present");
+        if props is map<Property> {
+            test:assertEquals(props["strProp"], "hello");
+            test:assertEquals(props["intProp"], 42);
+            test:assertEquals(props["boolProp"], true);
+            test:assertEquals(props["floatProp"], 3.5);
+            Property? roundtrippedByte = props["byteProp"];
+            test:assertTrue(roundtrippedByte is byte, "byteProp should roundtrip as a byte");
+            if roundtrippedByte is byte {
+                test:assertEquals(roundtrippedByte, byteProp);
+            }
+        }
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendWithUnsupportedPropertyTypeDoesNotFail() returns error? {
+    check drainQueue("client.test.unsupportedprop.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send("unsupported property".toBytes(), {queueName: "client.test.unsupportedprop.queue"},
+            properties = {
+                "strProp": "hello",
+                "bytesProp": "unsupported".toBytes()
+            });
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.unsupportedprop.queue"});
+    Message? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "should still receive the message");
+    if received is Message {
+        map<Property>? props = received.properties;
+        test:assertTrue(props is map<Property>, "the other, supported property should still be present");
+        if props is map<Property> {
+            test:assertEquals(props["strProp"], "hello");
+            test:assertFalse(props.hasKey("bytesProp"), "the unsupported byte[] property should be dropped");
+        }
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendXmlPayloadRoundTrips() returns error? {
+    check drainQueue("client.test.xml.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    xml payload = xml `<order><id>ORD-1</id></order>`;
+    check producer->send(payload, {queueName: "client.test.xml.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: "client.test.xml.queue"});
+    record {|*Message; xml payload;|}? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "the xml message should be received");
+    if received is Message {
+        test:assertEquals(received.payload, payload, "xml should round-trip through a TextMessage");
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendXmlSequenceRoundTrips() returns error? {
+    check drainQueue("client.test.xml.seq.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    xml payload = xml `<a/><b/>`;
+    check producer->send(payload, {queueName: "client.test.xml.seq.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.xml.seq.queue"});
+    record {|*Message; xml payload;|}? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "the xml sequence message should be received");
+    if received is Message {
+        test:assertEquals(received.payload, payload, "xml sequence should round-trip through a TextMessage");
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendXmlElementPayloadRoundTrips() returns error? {
+    check drainQueue("client.test.xml.element.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    xml:Element payload = xml `<order><id>ORD-2</id></order>`;
+    check producer->send(payload, {queueName: "client.test.xml.element.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.xml.element.queue"});
+    record {|*Message; xml:Element payload;|}? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "the XML element message should be received");
+    if received is Message {
+        test:assertEquals(received.payload, payload, "XML element should round-trip through a TextMessage");
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendXmlSequenceToElementFails() returns error? {
+    check drainQueue("client.test.xml.seq.element.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    xml payload = xml `<a/><b/>`;
+    check producer->send(payload, {queueName: "client.test.xml.seq.element.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.xml.seq.element.queue"});
+    record {|*Message; xml:Element payload;|}|error? received = consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is error, "an XML sequence should not bind to xml:Element");
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendEmptyXmlTextRoundTrips() returns error? {
+    check drainQueue("client.test.xml.empty.text.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    xml:Text payload = xml ``;
+    check producer->send(payload, {queueName: "client.test.xml.empty.text.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.xml.empty.text.queue"});
+    record {|*Message; xml:Text payload;|}? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "an empty xml:Text message should be received");
+    if received is Message {
+        test:assertEquals(received.payload, payload, "an empty xml:Text should round-trip through a TextMessage");
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendXmlWithSurroundingWhitespaceRoundTrips() returns error? {
+    check drainQueue("client.test.xml.whitespace.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    xml payload = xml ` <a/> `;
+    check producer->send(payload, {queueName: "client.test.xml.whitespace.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.xml.whitespace.queue"});
+    record {|*Message; xml payload;|}? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "the xml message should be received");
+    if received is Message {
+        test:assertEquals(received.payload, payload,
+            "leading and trailing whitespace should round-trip as text items");
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientReceiveXmlWithDeclaration() returns error? {
+    check drainQueue("client.test.xml.declaration.queue");
+    string document = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<order><id>ORD-3</id></order>\n";
+    MessageProducer producer = check new (BROKER_URL);
+    check producer->send(document, {queueName: "client.test.xml.declaration.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.xml.declaration.queue"});
+    record {|*Message; xml payload;|}? received = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(received is Message, "the xml document message should be received");
+    if received is Message {
+        test:assertEquals(received.payload, xml `<order><id>ORD-3</id></order>`,
+            "an XML document with a declaration should bind to its root element");
+    }
+}
+
+@test:Config {
+    groups: ["client"]
+}
+isolated function testClientSendMapWithNonByteArrayEntryDoesNotPanic() returns error? {
+    check drainQueue("client.test.map.array.queue");
+    MessageProducer producer = check new (BROKER_URL);
+    map<anydata> mapPayload = {"orderId": "ORD-1", "tags": ["a", "b"], "tuple": [1, "two"]};
+    json jsonPayload = {"orderId": "ORD-2", "items": [1, 2]};
+    Error? mapResult = producer->send(mapPayload, {queueName: "client.test.map.array.queue"});
+    Error? jsonResult = producer->send(jsonPayload, {queueName: "client.test.map.array.queue"});
+    check producer->close();
+    test:assertFalse(mapResult is Error, "a map with a string[] entry should send, not panic");
+    test:assertFalse(jsonResult is Error, "a json object with an array entry should send, not panic");
+
+    MessageConsumer consumer = check new (BROKER_URL,
+        destination = {queueName: "client.test.map.array.queue"});
+    record {|*Message; map<anydata> payload;|}? first = check consumer->receive(5000);
+    record {|*Message; map<anydata> payload;|}? second = check consumer->receive(5000);
+    check consumer->close();
+    test:assertTrue(first is Message && second is Message, "both messages should be delivered");
+    if first is Message && second is Message {
+        test:assertEquals(first.payload["orderId"], "ORD-1", "supported map entries should be kept");
+        test:assertFalse(first.payload.hasKey("tags"), "the string[] entry should be dropped with a warning");
+        test:assertFalse(first.payload.hasKey("tuple"), "the tuple entry should be dropped with a warning");
+        test:assertEquals(second.payload["orderId"], "ORD-2", "supported json entries should be kept");
+        test:assertFalse(second.payload.hasKey("items"), "the json array entry should be dropped with a warning");
+    }
+}
+
+@test:Config {
+    groups: ["client", "concurrency"]
+}
+function testConcurrentProducerSendIsThreadSafe() returns error? {
+    string queueName = "client.test.concurrency.queue";
+    check drainQueue(queueName);
+    MessageProducer producer = check new (BROKER_URL);
+
+    future<Error?> f1 = start producer->send("one".toBytes(), {queueName: queueName});
+    future<Error?> f2 = start producer->send("two".toBytes(), {queueName: queueName});
+    future<Error?> f3 = start producer->send("three".toBytes(), {queueName: queueName});
+
+    Error? r1 = wait f1;
+    Error? r2 = wait f2;
+    Error? r3 = wait f3;
+    check producer->close();
+
+    test:assertTrue(r1 is (), "concurrent send 1 should not error");
+    test:assertTrue(r2 is (), "concurrent send 2 should not error");
+    test:assertTrue(r3 is (), "concurrent send 3 should not error");
+
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: queueName});
+    int received = 0;
+    Message? msg = check consumer->receive(3000);
+    while msg is Message {
+        received += 1;
+        msg = check consumer->receive(1000);
+    }
+    check consumer->close();
+    test:assertEquals(received, 3,
+        "all 3 concurrently-sent messages should arrive intact, none lost or corrupted");
+}
+
+@test:Config {
+    groups: ["client", "concurrency"]
+}
+function testReceiveDoesNotDeadlockClose() returns error? {
+    string queueName = "client.test.receive.deadlock.queue";
+    check drainQueue(queueName);
+    MessageConsumer consumer = check new (BROKER_URL, destination = {queueName: queueName});
+
+    future<Message|Error?> f = start consumer->receive(0, Message);
+    runtime:sleep(1);
+
+    Error? closeResult = consumer->close();
+    test:assertTrue(closeResult is (), "close() must return promptly, not hang behind a blocking receive(0)");
+
+    Message|Error? received = wait f;
+    test:assertTrue(received is (), "a receive() blocked when the consumer closes should unblock with nil");
+}
+
+@test:Config {
+    groups: ["client", "transaction"]
+}
+isolated function testClientTransactionDoubleCloseIdempotent() returns error? {
+    MessageProducer producer = check new (BROKER_URL, transacted = true);
+    check producer->close();
+    do { check producer->close(); } on fail { }
+}
+
+@test:Config {
+    groups: ["client", "transaction"]
+}
+isolated function testClientConsumerTransactionCommitAfterCloseReturnsError() returns error? {
+    MessageConsumer consumer = check new (BROKER_URL,
+        ackMode = SESSION_TRANSACTED, destination = {queueName: "client.tx.consumer.close.queue"});
+    check consumer->close();
+    Error? result = consumer->'commit();
+    test:assertTrue(result is Error, "commit after close should return an Error, not panic");
+}
+
+@test:Config {
+    groups: ["client", "transaction"]
+}
+isolated function testClientConsumerTransactionDoubleCloseIdempotent() returns error? {
+    MessageConsumer consumer = check new (BROKER_URL,
+        ackMode = SESSION_TRANSACTED, destination = {queueName: "client.tx.consumer.doubleclose.queue"});
+    check consumer->close();
+    do { check consumer->close(); } on fail { }
+}
+
+@test:Config {
+    groups: ["client", "concurrency"]
+}
+function testCommitWaitsForInFlightReceive() returns error? {
+    string queueName = "client.session.serialize.queue";
+    check drainQueue(queueName);
+    MessageConsumer consumer = check new (BROKER_URL,
+        ackMode = SESSION_TRANSACTED, destination = {queueName});
+
+    future<Message|Error?> f = start consumer->receive(2000, Message);
+    // Ensure receive holds the session lock before commit is invoked.
+    runtime:sleep(0.2);
+
+    time:Utc before = time:utcNow();
+    check consumer->'commit();
+    time:Utc after = time:utcNow();
+
+    Message|Error? received = wait f;
+    test:assertTrue(received is (), "empty queue receive should time out with nil");
+
+    decimal elapsedSeconds = time:utcDiffSeconds(after, before);
+    test:assertTrue(elapsedSeconds > 1d,
+        "commit() must wait for the in-flight receive() to release the session, not run concurrently with it");
+
+    check consumer->close();
 }
