@@ -59,6 +59,15 @@ test {
         destinationFile = layout.buildDirectory.file("coverage-reports/jacoco.exec").get().asFile
         includeNoLocationClasses = false
     }
+    finalizedBy jacocoTestReport
+}
+
+// An XML report, so that Codecov counts the native unit tests' coverage too.
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+    }
 }
 
 spotbugsMain {
