@@ -480,6 +480,33 @@ function testConsumerAcknowledgeOfAnotherConsumersMessageReturnsError() returns 
 @test:Config {
     groups: ["transaction", "consumer-transaction"]
 }
+function testConsumerAcknowledgeOfUnreceivedRecordInBlockDoesNothing() returns error? {
+    string queueName = "tx.consumer.unreceived.queue";
+    check drainQueue(queueName);
+    check sendToQueue(BROKER_URL, queueName, "received-outside");
+    MessageConsumer consumer = check newTransactedConsumer(queueName);
+
+    TextMessage? received = check consumer->receive(5000);
+    if received is () {
+        test:assertFail("the message should be received");
+    }
+    // A record the consumer didn't receive, so it must not bring the session into the block.
+    TextMessage built = {payload: "built"};
+    Error? result = ();
+    transaction {
+        result = consumer->acknowledge(built);
+        check commit;
+    }
+    check consumer->close();
+
+    test:assertEquals(result, (), "acknowledging a record no consumer received should do nothing");
+    test:assertEquals(check receiveTexts(queueName), ["received-outside"],
+            "the block's commit must not acknowledge what the session received outside it");
+}
+
+@test:Config {
+    groups: ["transaction", "consumer-transaction"]
+}
 function testConsumerReceiveOutsideBlockWhileInBlockReturnsError() returns error? {
     string queueName = "tx.consumer.outsidereceive.queue";
     check drainQueue(queueName);
