@@ -18,10 +18,15 @@
 
 package io.ballerina.lib.activemq.producer;
 
+import io.ballerina.lib.activemq.observability.ActiveMQConnectionObserver;
+import io.ballerina.lib.activemq.observability.ActiveMQMetricsUtil;
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
+import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionResourceUtils;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
+import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
@@ -62,7 +67,8 @@ public final class Actions {
             this.producer = producer;
             this.defaultDestination = defaultDestination;
             this.transactionContext = transacted
-                    ? new SessionTransactionContext(session, sessionLock, "producer", false) : null;
+                    ? new SessionTransactionContext(session, sessionLock, "producer", false,
+                    ActiveMQObservabilityConstants.TYPE_CLIENT) : null;
         }
     }
 
@@ -74,6 +80,7 @@ public final class Actions {
             ActiveMQConnectionFactory factory =
                     ConnectionFactoryUtils.createConnectionFactory(url.getValue(), config.connectionConfig());
             connection = factory.createConnection();
+            ActiveMQConnectionObserver.connectionCreated(connection, ActiveMQObservabilityConstants.TYPE_CLIENT);
             connection.start();
             int sessionMode = config.transacted() ? Session.SESSION_TRANSACTED : Session.AUTO_ACKNOWLEDGE;
             session = connection.createSession(sessionMode);
@@ -82,6 +89,7 @@ public final class Actions {
             ProducerState state = new ProducerState(
                     connection, session, producer, config.transacted(), config.destination());
             bProducer.addNativeData(NATIVE_STATE, state);
+            ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_CLIENT);
         } catch (Exception e) {
             SessionResourceUtils.cleanupOnInitFailure(connection, session);
             return createError(ACTIVEMQ_ERROR, "Failed to initialize producer: " + e.getMessage(), e);
@@ -89,10 +97,15 @@ public final class Actions {
         return null;
     }
 
-    public static Object send(BObject bProducer, BMap<BString, Object> bMessage, Object destinationObj) {
-        return execute(bProducer, "send message", state -> {
+    public static Object send(Environment environment, BObject bProducer, BMap<BString, Object> bMessage,
+                              Object destinationObj) {
+        ProducerState producerState = (ProducerState) bProducer.getNativeData(NATIVE_STATE);
+        // Tagged again once the destination is known, so that a send that fails before then still has every tag.
+        traceCall(environment, producerState);
+        SendAttempt attempt = new SendAttempt();
+        Object result = execute(bProducer, "send message", state -> {
             // Must run on the calling strand.
-            BError transactionError = joinTransactionIfAny(state);
+            BError transactionError = joinTransactionIfAny(environment, state);
             if (transactionError != null) {
                 return transactionError;
             }
@@ -103,15 +116,39 @@ public final class Actions {
                         "No destination specified for this send call, and no default destination configured");
             }
             Destination dest = MessageMapper.toJmsDestination(state.session, destination);
+            attempt.destination = dest;
+            ActiveMQTracingUtil.traceClientCall(environment, state.connection, dest);
             Message jmsMsg = MessageMapper.toJmsMessage(state.session, bMessage);
+            attempt.message = jmsMsg;
+            ActiveMQTracingUtil.traceSend(environment, dest, jmsMsg);
             state.producer.send(dest, jmsMsg, MessageMapper.getDeliveryMode(bMessage),
                     MessageMapper.getPriority(bMessage), MessageMapper.getTTL(bMessage));
+            ActiveMQTracingUtil.traceSent(environment, jmsMsg);
+            if (state.transactionContext != null) {
+                // Published when the block commits, which traces and counts it.
+                state.transactionContext.recordSend(environment, dest, jmsMsg);
+            }
             return null;
         });
+        // A transacted send is published when its block commits. One that fails is counted now, as it never will be.
+        boolean deferred = producerState != null && producerState.transactionContext != null
+                && !(result instanceof BError);
+        ActiveMQTracingUtil.traceSendOutcome(environment, result, deferred);
+        if (!deferred) {
+            ActiveMQMetricsUtil.recordPublished(producerState == null ? null : producerState.connection,
+                    attempt.destination, attempt.message, result instanceof BError error ? error : null);
+        }
+        return result;
+    }
+
+    // What a send got as far as, for counting it: the destination and message, once they are known.
+    private static final class SendAttempt {
+        private Destination destination;
+        private Message message;
     }
 
     /** Joins the caller's transaction. A producer must be transacted inside one, and not transacted outside. */
-    private static BError joinTransactionIfAny(ProducerState state) {
+    private static BError joinTransactionIfAny(Environment environment, ProducerState state) {
         boolean inTransaction = TransactionResourceManager.getInstance().isInTransaction();
         SessionTransactionContext transactionContext = state.transactionContext;
         if (transactionContext == null) {
@@ -124,16 +161,26 @@ public final class Actions {
             return createError(ACTIVEMQ_ERROR, "A transacted producer can only send inside a transaction block. "
                     + "Its messages are delivered when the block commits.");
         }
-        return transactionContext.joinCurrentTransaction();
+        return transactionContext.joinCurrentTransaction(environment);
     }
 
-    public static Object close(BObject bProducer) {
+    public static Object close(Environment environment, BObject bProducer) {
         ProducerState state = (ProducerState) bProducer.getNativeData(NATIVE_STATE);
+        traceCall(environment, state);
         if (state == null) {
             return null;
         }
-        return SessionResourceUtils.close(state, state.connection, () -> state.closed,
+        Object result = SessionResourceUtils.close(state, state.connection, () -> state.closed,
                 () -> state.closed = true, "producer");
+        ActiveMQConnectionObserver.connectionClosed(state.connection);
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
+    }
+
+    private static void traceCall(Environment environment, ProducerState state) {
+        if (state != null) {
+            ActiveMQTracingUtil.traceClientCall(environment, state.connection, null);
+        }
     }
 
     @SuppressWarnings("unchecked")

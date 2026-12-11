@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.util;
 
+import io.ballerina.lib.activemq.observability.ActiveMQTransactionTrace.Outcome;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.transactions.BallerinaTransactionContext;
 import io.ballerina.runtime.transactions.TransactionLocalContext;
@@ -108,15 +109,23 @@ final class TransactionBlock implements BallerinaTransactionContext {
                     + "transaction was using its session");
         }
         for (SessionTransactionContext sessionContext : sessions) {
+            Outcome outcome = Outcome.ROLLED_BACK;
             try {
                 if (failure == null) {
                     sessionContext.commitInBlock();
-                } else {
-                    rollbackSession(sessionContext);
+                    outcome = Outcome.COMMITTED;
+                } else if (rollbackSession(sessionContext) != null) {
+                    outcome = Outcome.ROLLBACK_FAILED;
                 }
+            } catch (SessionTransactionContext.RolledBackInsteadException e) {
+                // The block fails, but the session was rolled back rather than failing to commit.
+                failure = createError(ACTIVEMQ_ERROR, "Failed to commit the transaction: " + e.getMessage(), e);
+                outcome = e.rollbackFailed() ? Outcome.ROLLBACK_FAILED : Outcome.ROLLED_BACK;
             } catch (JMSException | RuntimeException e) {
                 failure = createError(ACTIVEMQ_ERROR, "Failed to commit the transaction: " + e.getMessage(), e);
+                outcome = Outcome.COMMIT_FAILED;
             } finally {
+                sessionContext.finishTrace(true, outcome, failure);
                 sessionContext.leaveTransaction();
             }
         }
@@ -131,19 +140,25 @@ final class TransactionBlock implements BallerinaTransactionContext {
     @Override
     public void rollback() {
         for (SessionTransactionContext sessionContext : end()) {
+            BError rollbackFailure = null;
             try {
-                rollbackSession(sessionContext);
+                rollbackFailure = rollbackSession(sessionContext);
             } finally {
+                sessionContext.finishTrace(false,
+                        rollbackFailure == null ? Outcome.ROLLED_BACK : Outcome.ROLLBACK_FAILED, rollbackFailure);
                 sessionContext.leaveTransaction();
             }
         }
     }
 
-    private static void rollbackSession(SessionTransactionContext sessionContext) {
+    // Returns the failure, or null.
+    private static BError rollbackSession(SessionTransactionContext sessionContext) {
         try {
             sessionContext.rollbackSession();
+            return null;
         } catch (JMSException | RuntimeException e) {
             ERR_OUT.println("Failed to roll back the transaction: " + e.getMessage());
+            return createError(ACTIVEMQ_ERROR, "Failed to roll back the transaction: " + e.getMessage(), e);
         }
     }
 
