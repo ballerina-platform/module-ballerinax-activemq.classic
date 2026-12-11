@@ -335,11 +335,12 @@ metricsReporter = "prometheus"
 - `send` writes the trace context into the `traceparent`, `tracestate` and `baggage` message properties.
   The handler span of a `Listener` service that receives the message becomes its child.
 - A `transaction` block that sends or settles messages gets a `Transaction:commit` or
-  `Transaction:rollback` span.
+  `Transaction:rollback` span, with `event.stage` `published` for a session that only sends and
+  `settled` for one that receives.
 - A `receive` span, and a producer's `Transaction:commit` span, link to the `send` spans of their
   messages. An `acknowledge`, `commit` or `rollback` links to the span that received each message
-  it settles, which links on to the `send`. When it settles several messages, its span has one
-  `settled` event per message and `event.batch_size`.
+  it settles, which links on to the `send`. Its span has the settlement's `event.outcome`, and
+  `event.batch_size` when it settles several messages; `event_total` counts each message's outcome.
 
 **Metrics**
 

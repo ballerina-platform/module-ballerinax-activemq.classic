@@ -114,9 +114,6 @@ public final class ActiveMQObservabilityConstants {
     static final String REASON_COMMIT_FAILED = "commit_failed";
     static final String REASON_REDELIVERY_EXHAUSTED = "redelivery_exhausted";
 
-    // The span event of a message settled without a call of its own, or one of several settled by one call.
-    static final String SPAN_EVENT_SETTLED = "settled";
-
     // The connector's span for a transaction block's commit or rollback: <org>/<module>/Transaction:<action>.
     static final String OBJECT_TRANSACTION = "Transaction";
     static final String ACTION_COMMIT = "commit";

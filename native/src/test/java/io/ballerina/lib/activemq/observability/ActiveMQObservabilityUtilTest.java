@@ -293,15 +293,28 @@ public class ActiveMQObservabilityUtilTest {
 
     @Test
     public void runtimeContextsGetTheLocalHost() {
-        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags(null, "client", "orders", "app-host-1");
-        assertEquals(tags.get("host"), "app-host-1");
-        assertEquals(tags.get("destination.template"), "orders");
-        assertEquals(tags.get("module"), "activemq.classic");
+        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags("client", "orders", "app-host-1");
+        assertEquals(tags, Map.of("module", "activemq.classic", "protocol", "jms", "type", "client",
+                "destination.template", "orders", "host", "app-host-1"));
+    }
+
+    @Test
+    public void runtimeContextsLeaveOutTheBroker() {
+        // A failover to another broker would otherwise split the runtime's request and response time series.
+        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags("listener", "orders", "app-host-1");
+        assertFalse(tags.containsKey("server.address"));
+        assertFalse(tags.containsKey("server.port"));
+    }
+
+    @Test
+    public void serverTagsNameTheBrokerOrNone() {
+        assertEquals(ActiveMQObservabilityUtil.serverTags(null),
+                Map.of("server.address", "none", "server.port", "none"));
     }
 
     @Test
     public void runtimeContextsLeaveOutAnUnresolvedHost() {
-        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags(null, "client", "orders", null);
+        Map<String, String> tags = ActiveMQObservabilityUtil.runtimeTags("client", "orders", null);
         assertFalse(tags.containsKey("host"));
         assertEquals(tags.get("destination.template"), "orders");
         assertEquals(tags.get("module"), "activemq.classic");

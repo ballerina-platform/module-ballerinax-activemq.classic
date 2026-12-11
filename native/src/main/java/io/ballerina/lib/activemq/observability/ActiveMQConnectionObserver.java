@@ -132,12 +132,16 @@ public final class ActiveMQConnectionObserver implements TransportListener {
      * @param connection the connection
      */
     public static void connectionClosed(Connection connection) {
-        if (!isClosed(connection)) {
-            return;
-        }
-        ActiveMQConnectionObserver observer = OBSERVERS.remove(connection);
-        if (observer != null) {
-            observer.close();
+        try {
+            if (!isClosed(connection)) {
+                return;
+            }
+            ActiveMQConnectionObserver observer = OBSERVERS.remove(connection);
+            if (observer != null) {
+                observer.close();
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to lower the gauges of a closed ActiveMQ connection", t);
         }
     }
 
@@ -159,9 +163,13 @@ public final class ActiveMQConnectionObserver implements TransportListener {
      * @param consumer   the JMS consumer
      */
     public static void bufferStarted(Connection connection, EventSource source, MessageConsumer consumer) {
-        ActiveMQConnectionObserver observer = OBSERVERS.get(connection);
-        if (observer != null && consumer instanceof ActiveMQMessageConsumer activeMQConsumer) {
-            observer.buffer(activeMQConsumer, source);
+        try {
+            ActiveMQConnectionObserver observer = OBSERVERS.get(connection);
+            if (observer != null && consumer instanceof ActiveMQMessageConsumer activeMQConsumer) {
+                observer.buffer(activeMQConsumer, source);
+            }
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to count an ActiveMQ consumer's prefetched messages", t);
         }
     }
 

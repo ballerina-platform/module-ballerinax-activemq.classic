@@ -36,20 +36,29 @@ public class ActiveMQTransactionTraceTest {
 
     @Test
     public void aCommittedTransactionIsCommitted() {
-        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.COMMITTED), Map.of(
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.COMMITTED, true), Map.of(
                 "event.stage", "settled", "event.outcome", "committed", "event.outcome_reason", "none"));
     }
 
     @Test
     public void aRolledBackTransactionIsRolledBack() {
-        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.ROLLED_BACK), Map.of(
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.ROLLED_BACK, true), Map.of(
                 "event.stage", "settled", "event.outcome", "rolled_back", "event.outcome_reason", "none"));
     }
 
     @Test
     public void aFailedCommitHasNoOutcome() {
-        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.COMMIT_FAILED), Map.of(
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.COMMIT_FAILED, true), Map.of(
                 "event.stage", "settled", "event.outcome_reason", "none"));
+    }
+
+    @Test
+    public void aSendingSessionsCommitPublishes() {
+        // Its commit is what makes the sends visible to consumers: nothing is consumed.
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.COMMITTED, false), Map.of(
+                "event.stage", "published", "event.outcome", "committed", "event.outcome_reason", "none"));
+        assertEquals(ActiveMQTransactionTrace.transactionTags(Outcome.ROLLED_BACK, false), Map.of(
+                "event.stage", "published", "event.outcome", "rolled_back", "event.outcome_reason", "none"));
     }
 
     @Test

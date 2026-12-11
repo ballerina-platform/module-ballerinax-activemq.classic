@@ -70,6 +70,8 @@ public final class ActiveMQTransactionTrace {
     private final List<ActiveMQSpanLink> sendLinks = new ArrayList<>();
     // The block's sends by destination, {count, bytes}, counted as published when it commits.
     private final Map<EventSource, long[]> pendingSends = new HashMap<>();
+    // The block's sends, for the span's batch size; all of them, not just the ones linked.
+    private int traceSendCount = 0;
     private boolean started = false;
     private BSpan parentSpan = null;
     private String serviceName = null;
@@ -121,6 +123,9 @@ public final class ActiveMQTransactionTrace {
      */
     public synchronized void recordSend(Environment environment, Destination destination, Message message) {
         record(environment, ActiveMQTracingUtil.sendLinks(environment, destination, message));
+        if (ObserveUtils.isTracingEnabled()) {
+            traceSendCount++;
+        }
         if (!ObserveUtils.isMetricsEnabled()) {
             return;
         }
@@ -160,6 +165,7 @@ public final class ActiveMQTransactionTrace {
         } finally {
             pendingSends.clear();
             sendLinks.clear();
+            traceSendCount = 0;
             started = false;
             parentSpan = null;
             serviceName = null;
@@ -180,15 +186,18 @@ public final class ActiveMQTransactionTrace {
         boolean failed = commitRequested ? outcome != Outcome.COMMITTED : outcome == Outcome.ROLLBACK_FAILED;
         tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
                 ActiveMQObservabilityUtil.errorType(failed ? failure : null));
-        tags.putAll(transactionTags(outcome));
+        tags.putAll(transactionTags(outcome, receives));
         if (receives) {
             ActiveMQTracingUtil.putBatchSize(tags, batch);
+        } else if (traceSendCount > 1) {
+            // Like an acknowledge of several messages, one commit publishes every send of the block.
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_BATCH_SIZE, String.valueOf(traceSendCount));
         }
         span.addTags(tags);
         if (receives) {
-            // Each message's own outcome is an event: the span's outcome is the transaction's.
+            // The span's outcome is the transaction's. It links to the messages the block settled, whose own
+            // outcomes event_total counts.
             List<SettledMessage> settled = batch.messages();
-            settled.forEach(message -> ActiveMQTracingUtil.addSettledEvent(span, message));
             ActiveMQTracingUtil.linkSettled(span, settled,
                     parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders());
         } else {
@@ -202,11 +211,13 @@ public final class ActiveMQTransactionTrace {
     }
 
     // What happened to the transaction, as the RabbitMQ connector reports it: committed or rolled back. A failed
-    // commit or rollback has no outcome: the span is marked as failed instead. The messages' own outcomes are
-    // counted in event_total and, for a receiving session, are the span's settled events.
-    static Map<String, String> transactionTags(Outcome outcome) {
+    // commit or rollback has no outcome: the span is marked as failed instead. The stage is settled for a session
+    // that receives, and published for one that only sends, since its commit is what makes the sends visible to
+    // consumers. The messages' own outcomes are counted in event_total.
+    static Map<String, String> transactionTags(Outcome outcome, boolean receives) {
         Map<String, String> tags = new HashMap<>();
-        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.STAGE_SETTLED);
+        tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, receives
+                ? ActiveMQObservabilityConstants.STAGE_SETTLED : ActiveMQObservabilityConstants.STAGE_PUBLISHED);
         if (outcome == Outcome.COMMITTED) {
             tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME,
                     ActiveMQObservabilityConstants.OUTCOME_COMMITTED);

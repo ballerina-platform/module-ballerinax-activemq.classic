@@ -203,20 +203,33 @@ public final class ActiveMQObservabilityUtil {
         return tags;
     }
 
-    // The tags of the runtime's context of a handler or client call: the standard tags, the destination and the
-    // local host. The host goes on these contexts only, never on the event_* metrics.
-    static Map<String, String> runtimeTags(Connection connection, String type, String destinationTemplate) {
-        return runtimeTags(connection, type, destinationTemplate, LocalHost.NAME);
+    // The tags of the runtime's context of a handler or client call, which also label the runtime's requests_total
+    // and response_time_* metrics: the connector, the type, the destination and the local host. The host goes on
+    // these contexts only, never on the event_* metrics. The broker isn't among them, because a failover to another
+    // broker would split those series: it goes on the span instead (serverTags).
+    static Map<String, String> runtimeTags(String type, String destinationTemplate) {
+        return runtimeTags(type, destinationTemplate, LocalHost.NAME);
     }
 
     // The host is left out when it can't be resolved (null).
-    static Map<String, String> runtimeTags(Connection connection, String type, String destinationTemplate,
-                                           String host) {
-        Map<String, String> tags = standardTags(connection, type);
+    static Map<String, String> runtimeTags(String type, String destinationTemplate, String host) {
+        Map<String, String> tags = new HashMap<>();
+        tags.put(ActiveMQObservabilityConstants.TAG_MODULE, ActiveMQObservabilityConstants.MODULE_ACTIVEMQ);
+        tags.put(ActiveMQObservabilityConstants.TAG_PROTOCOL, ActiveMQObservabilityConstants.PROTOCOL_JMS);
+        tags.put(ActiveMQObservabilityConstants.TAG_TYPE, type);
         tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, destinationTemplate);
         if (host != null) {
             tags.put(ActiveMQObservabilityConstants.TAG_HOST, host);
         }
+        return tags;
+    }
+
+    // The broker a call or handler talks to, for its span only.
+    static Map<String, String> serverTags(Connection connection) {
+        ServerEndpoint endpoint = serverEndpoint(connection);
+        Map<String, String> tags = new HashMap<>();
+        tags.put(ActiveMQObservabilityConstants.TAG_SERVER_ADDRESS, endpoint.address());
+        tags.put(ActiveMQObservabilityConstants.TAG_SERVER_PORT, endpoint.port());
         return tags;
     }
 

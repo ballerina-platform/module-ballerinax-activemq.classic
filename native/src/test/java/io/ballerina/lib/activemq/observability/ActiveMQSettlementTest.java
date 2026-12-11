@@ -208,6 +208,18 @@ public class ActiveMQSettlementTest {
         assertTrue(tags.isEmpty());
     }
 
+    @Test
+    public void aSettlementOfSeveralMessagesHasTheirSharedOutcomeOnTheSpan() {
+        assertEquals(ActiveMQTracingUtil.settlementTags(batch(3, true)), Map.of("event.stage", "settled",
+                "event.outcome", "accepted", "event.outcome_reason", "none", "event.batch_size", "3"));
+    }
+
+    @Test
+    public void aSettlementOfOneMessageNamesIt() {
+        assertEquals(ActiveMQTracingUtil.settlementTags(batch(1, true)), Map.of("event.stage", "settled",
+                "event.outcome", "accepted", "event.outcome_reason", "none", "event.id", "ID:1"));
+    }
+
     private static SettledBatch batch(int size, boolean complete) {
         List<SettledMessage> messages = new ArrayList<>();
         for (int i = 1; i <= size; i++) {

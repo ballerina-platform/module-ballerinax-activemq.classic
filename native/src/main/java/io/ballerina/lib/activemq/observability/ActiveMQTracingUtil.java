@@ -25,8 +25,6 @@ import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.ObserverContext;
 import io.ballerina.runtime.observability.tracer.BSpan;
-import io.opentelemetry.api.common.Attributes;
-import io.opentelemetry.api.common.AttributesBuilder;
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
 import jakarta.jms.Message;
@@ -47,6 +45,7 @@ import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.outboundTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.runtimeTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.sentTags;
+import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.serverTags;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.traceContextOf;
 import static io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.writeTraceContext;
 
@@ -215,10 +214,9 @@ public final class ActiveMQTracingUtil {
                 new ActiveMQSpanLink(sendContext, linkAttributes(eventId,
                         messageTags.get(ActiveMQObservabilityConstants.TAG_DESTINATION_NAME))).addTo(span);
             }
-            if (autoAcknowledge) {
-                addSettledEvent(span, new SettledMessage(eventId,
-                        ActiveMQObservabilityConstants.OUTCOME_ACCEPTED, ActiveMQObservabilityConstants.NONE));
-            } else {
+            // In the auto modes the receive accepts the message, which event_total counts. Otherwise a later call
+            // settles it, and links to this span.
+            if (!autoAcknowledge) {
                 ActiveMQSettlementUtil.trackHandler(session, eventId, span);
             }
         } catch (Throwable t) {
@@ -279,23 +277,28 @@ public final class ActiveMQTracingUtil {
         }
     }
 
-    // One message: its outcome is the span's. Several: one settled event each, since a span has one outcome.
+    // The settlement's stage and outcome. The messages one call settles share their outcome and reason, so they are
+    // the span's however many it settled; its links and batch size show which messages, and event_total counts each.
     static void tagSettlement(BSpan span, SettledBatch batch) {
+        span.addTags(settlementTags(batch));
+    }
+
+    static Map<String, String> settlementTags(SettledBatch batch) {
         List<SettledMessage> settled = batch.messages();
         Map<String, String> tags = new HashMap<>();
         tags.put(ActiveMQObservabilityConstants.TAG_EVENT_STAGE, ActiveMQObservabilityConstants.STAGE_SETTLED);
         putBatchSize(tags, batch);
-        if (settled.size() == 1) {
-            SettledMessage message = settled.get(0);
-            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, message.outcome());
-            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, message.reason());
-            if (message.eventId() != null) {
-                tags.put(ActiveMQObservabilityConstants.TAG_EVENT_ID, message.eventId());
-            }
-        } else {
-            settled.forEach(message -> addSettledEvent(span, message));
+        SettledMessage first = settled.get(0);
+        if (settled.stream().allMatch(message -> message.outcome().equals(first.outcome()))) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, first.outcome());
         }
-        span.addTags(tags);
+        if (settled.stream().allMatch(message -> message.reason().equals(first.reason()))) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, first.reason());
+        }
+        if (settled.size() == 1 && first.eventId() != null) {
+            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_ID, first.eventId());
+        }
+        return tags;
     }
 
     // How many messages one call settled, when it settled several. Left out when the session dropped a message at the
@@ -334,17 +337,6 @@ public final class ActiveMQTracingUtil {
         return parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders();
     }
 
-    // The settlement of a message that has no span of its own, or one of several a call settles.
-    static void addSettledEvent(BSpan span, SettledMessage message) {
-        AttributesBuilder attributes = Attributes.builder()
-                .put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME, message.outcome())
-                .put(ActiveMQObservabilityConstants.TAG_EVENT_OUTCOME_REASON, message.reason());
-        if (message.eventId() != null) {
-            attributes.put(ActiveMQObservabilityConstants.TAG_EVENT_ID, message.eventId());
-        }
-        span.addEvent(ActiveMQObservabilityConstants.SPAN_EVENT_SETTLED, attributes.build());
-    }
-
     // Null when tracing is off or the call is not observed.
     private static BSpan tracedSpan(Environment environment) {
         return spanOf(tracedContext(environment));
@@ -358,9 +350,14 @@ public final class ActiveMQTracingUtil {
         return observerContext == null ? null : observerContext.getSpan();
     }
 
+    // The runtime's tags go on the context, so they also label its metrics; the broker goes on the span only.
     private static void setCallTags(ObserverContext observerContext, Connection connection, String type,
                                     String destinationTemplate) {
-        runtimeTags(connection, type, destinationTemplate).forEach(observerContext::addTag);
+        runtimeTags(type, destinationTemplate).forEach(observerContext::addTag);
+        BSpan span = ObserveUtils.isTracingEnabled() ? observerContext.getSpan() : null;
+        if (span != null) {
+            span.addTags(serverTags(connection));
+        }
     }
 
     // Null when observability is off or the call is not observed. A new context is not created: one without a span

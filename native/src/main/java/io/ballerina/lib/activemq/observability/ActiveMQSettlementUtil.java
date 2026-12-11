@@ -290,13 +290,19 @@ public final class ActiveMQSettlementUtil {
 
     // Counted under the broker the messages were tracked on: after a transport failure the connection may report
     // none.
+    // Also runs on ActiveMQ's transport thread, after a transport failure, so it never throws.
     private static List<SettledMessage> release(Deliveries deliveries) {
         if (deliveries == null) {
             return List.of();
         }
-        List<SettledMessage> released = settledAs(deliveries.close(), true, ActiveMQObservabilityConstants.NONE);
-        ActiveMQMetricsUtil.recordSettled(deliveries.endpoint(), deliveries.source(), released);
-        return released;
+        try {
+            List<SettledMessage> released = settledAs(deliveries.close(), true, ActiveMQObservabilityConstants.NONE);
+            ActiveMQMetricsUtil.recordSettled(deliveries.endpoint(), deliveries.source(), released);
+            return released;
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to release an ActiveMQ session's unsettled messages", t);
+            return List.of();
+        }
     }
 
     // The messages a transaction block's commit or rollback settled for one session.
