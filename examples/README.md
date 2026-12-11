@@ -15,8 +15,9 @@ to understand how to produce, consume, and reliably process messages with an Act
    service instead of pulling for it.
 
 4. [Transactions](transactions/Transactions.md) - Send and receive inside Ballerina `transaction`
-   blocks: a committed block delivers its messages, a failed one discards them, and a receive and a
-   send in the same block happen together.
+   blocks: a committed block delivers its messages, and one that fails before it commits discards its
+   sends and hands back its receives. The commit itself isn't atomic across sessions, so make the work
+   safe to repeat.
 
 ## Prerequisites
 

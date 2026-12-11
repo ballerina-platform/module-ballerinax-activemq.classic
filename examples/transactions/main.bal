@@ -32,8 +32,11 @@ public function main() returns error? {
         io:println("Rolled back: ", e.message());
     }
 
-    // 3. Each order is taken from its queue and a shipment is sent in the same block, so both happen or
-    // neither does.
+    // 3. Each order is taken from its queue and a shipment is sent in the same block. If the block fails
+    // before it commits, neither happens. The commit isn't atomic: the send commits first, so if the
+    // receive's commit then fails, the shipment is already sent and the order goes back to its queue. It
+    // may then be delivered and shipped again, depending on the redelivery policy. This example exits on a
+    // commit error rather than retrying. Make shipping safe to repeat.
     classic:MessageConsumer orders = check new (brokerUrl, username = username, password = password,
         ackMode = classic:SESSION_TRANSACTED, destination = {queueName: ORDERS_QUEUE});
     boolean drained = false;

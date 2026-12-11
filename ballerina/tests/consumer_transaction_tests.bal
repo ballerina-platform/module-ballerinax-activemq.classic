@@ -138,10 +138,12 @@ function testConsumerRollbackRedeliversMessagesReceivedBeforeBlock() returns err
 
     // Received outside the block, so it stays in the session's open JMS transaction.
     TextMessage? first = check consumer->receive(5000);
+    TextMessage? second = ();
     transaction {
-        TextMessage? second = check consumer->receive(5000);
-        if second is TextMessage {
-            check consumer->acknowledge(second);
+        second = check consumer->receive(5000);
+        TextMessage? received = second;
+        if received is TextMessage {
+            check consumer->acknowledge(received);
         }
         if shouldRollback {
             rollback;
@@ -150,11 +152,13 @@ function testConsumerRollbackRedeliversMessagesReceivedBeforeBlock() returns err
         }
     }
     string[] redelivered = [];
+    boolean?[] redeliveredFlags = [];
     transaction {
         foreach int i in 0 ..< 2 {
             TextMessage? msg = check consumer->receive(5000);
             if msg is TextMessage {
                 redelivered.push(msg.payload);
+                redeliveredFlags.push(msg.redelivered);
                 check consumer->acknowledge(msg);
             }
         }
@@ -163,8 +167,10 @@ function testConsumerRollbackRedeliversMessagesReceivedBeforeBlock() returns err
     check consumer->close();
 
     test:assertTrue(first is TextMessage, "the first message should be received before the block");
+    test:assertTrue(second is TextMessage, "the second message should be received in the rolled-back block");
     test:assertEquals(redelivered, ["first", "second"],
             "rolling back the block should also redeliver the message received before it");
+    test:assertEquals(redeliveredFlags, [true, true], "both messages should come back as redeliveries");
     test:assertEquals(check receiveTexts(queueName), [], "the second block's commit should acknowledge both");
 }
 
@@ -475,6 +481,33 @@ function testConsumerAcknowledgeOfAnotherConsumersMessageReturnsError() returns 
     test:assertTrue(result.message().includes("received by another consumer"),
             "unexpected error message: " + result.message());
     test:assertEquals(check receiveTexts(queueName), ["not-yours"], "the message should stay unacknowledged");
+}
+
+@test:Config {
+    groups: ["transaction", "consumer-transaction"]
+}
+function testConsumerAcknowledgeOfUnreceivedRecordInBlockDoesNothing() returns error? {
+    string queueName = "tx.consumer.unreceived.queue";
+    check drainQueue(queueName);
+    check sendToQueue(BROKER_URL, queueName, "received-outside");
+    MessageConsumer consumer = check newTransactedConsumer(queueName);
+
+    TextMessage? received = check consumer->receive(5000);
+    if received is () {
+        test:assertFail("the message should be received");
+    }
+    // A record the consumer didn't receive, so it must not bring the session into the block.
+    TextMessage built = {payload: "built"};
+    Error? result = ();
+    transaction {
+        result = consumer->acknowledge(built);
+        check commit;
+    }
+    check consumer->close();
+
+    test:assertEquals(result, (), "acknowledging a record no consumer received should do nothing");
+    test:assertEquals(check receiveTexts(queueName), ["received-outside"],
+            "the block's commit must not acknowledge what the session received outside it");
 }
 
 @test:Config {
