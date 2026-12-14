@@ -25,9 +25,11 @@ import org.apache.activemq.ActiveMQPrefetchPolicy;
 import org.apache.activemq.ActiveMQSslConnectionFactory;
 import org.apache.activemq.RedeliveryPolicy;
 
+import java.io.PrintStream;
 import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 
 import javax.net.ssl.KeyManager;
@@ -45,6 +47,10 @@ import static io.ballerina.lib.activemq.util.SslUtils.getTrustmanagers;
  * @since 0.1.0
  */
 public final class ConnectionFactoryUtils {
+
+    private static final PrintStream ERR_OUT = System.err;
+    // The connection properties ActiveMQ reads a broker URL from: javax.naming.Context.PROVIDER_URL and brokerURL.
+    private static final Set<String> BROKER_URL_PROPERTIES = Set.of("java.naming.provider.url", "brokerURL");
 
     private ConnectionFactoryUtils() {
     }
@@ -66,7 +72,8 @@ public final class ConnectionFactoryUtils {
             factory = new ActiveMQConnectionFactory(url);
         }
 
-        // Applied first so that the dedicated fields set below take precedence over the properties map.
+        // Applied first so that the dedicated fields set below take precedence over the properties map, which
+        // never sets the broker URL.
         factory.setProperties(buildConnectionProperties(config.properties()));
 
         String username = config.username();
@@ -121,10 +128,20 @@ public final class ConnectionFactoryUtils {
         return policy;
     }
 
-    private static Properties buildConnectionProperties(BMap<BString, BString> additionalProperties) {
+    /**
+     * Converts the connection properties map. ActiveMQ takes a broker URL from these properties over the one the
+     * factory was created with, so they are left out: the url parameter is the only broker URL.
+     */
+    static Properties buildConnectionProperties(BMap<BString, BString> additionalProperties) {
         Properties properties = new Properties();
         for (BString key : additionalProperties.getKeys()) {
-            properties.put(key.getValue(), additionalProperties.getStringValue(key).getValue());
+            String name = key.getValue();
+            if (BROKER_URL_PROPERTIES.contains(name)) {
+                ERR_OUT.println("Ignoring the '" + name + "' connection property: the broker URL is set by the url "
+                        + "parameter");
+                continue;
+            }
+            properties.put(name, additionalProperties.getStringValue(key).getValue());
         }
         return properties;
     }

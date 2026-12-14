@@ -42,7 +42,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
-import static io.ballerina.lib.activemq.util.ActiveMQConstants.QUERY_PARAM_EXCLUSIVE_CONSUMER;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.EXCLUSIVE_CONSUMER_OPTION;
 import static io.ballerina.lib.activemq.util.CommonUtils.createError;
 import static io.ballerina.lib.activemq.util.CommonUtils.getAcknowledgementMode;
 
@@ -318,7 +318,7 @@ public final class Listener {
         if (svcConfig instanceof QueueConfig queueConfig) {
             String queueName = queueConfig.queueName();
             if (queueConfig.exclusive()) {
-                queueName = queueName + QUERY_PARAM_EXCLUSIVE_CONSUMER;
+                queueName = withDestinationOption(queueName, EXCLUSIVE_CONSUMER_OPTION);
             }
             Queue queue = session.createQueue(queueName);
             baseConsumer = session.createConsumer(queue, queueConfig.messageSelector());
@@ -326,7 +326,7 @@ public final class Listener {
             TopicConfig topicConfig = (TopicConfig) svcConfig;
             String topicName = topicConfig.topicName();
             if (topicConfig.exclusive()) {
-                topicName = topicName + QUERY_PARAM_EXCLUSIVE_CONSUMER;
+                topicName = withDestinationOption(topicName, EXCLUSIVE_CONSUMER_OPTION);
             }
             Topic topic = session.createTopic(topicName);
             if (topicConfig.consumerType().equals(DURABLE)) {
@@ -342,6 +342,18 @@ public final class Listener {
                     svcConfig.redeliveryPolicyConfig()));
         }
         return consumer;
+    }
+
+    /**
+     * Adds an option to a destination name, after any options the name already has, such as
+     * {@code orders?consumer.prefetchSize=1}.
+     *
+     * @param name    the destination name, with or without options
+     * @param option  the option to add, such as {@code consumer.exclusive=true}
+     * @return the destination name with the option added
+     */
+    static String withDestinationOption(String name, String option) {
+        return name + (name.indexOf('?') >= 0 ? "&" : "?") + option;
     }
 
     /**
