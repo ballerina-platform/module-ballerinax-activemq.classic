@@ -106,8 +106,9 @@ service classic:Service on mqListener {
 > **Note:** Pass other ActiveMQ connection options in `properties`. A dedicated field takes
 > precedence over the same entry, and `optimizeAcknowledge` and `alwaysSessionAsync` entries are
 > always ignored because their fields have defaults. The broker URL is always the `url` parameter, so
-> `brokerURL` and `java.naming.provider.url` entries are ignored with a warning. Credentials can come from the `username` and
-> `password` fields (set both) or from `userName` and `password` entries.
+> `brokerURL` (or `BrokerURL`) and `java.naming.provider.url` entries are ignored with a warning.
+> Credentials can come from the `username` and `password` fields (set both) or from `userName` and
+> `password` entries.
 
 ### Step 3: Invoke the connector operations
 

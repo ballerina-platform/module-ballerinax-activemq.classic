@@ -346,14 +346,42 @@ public final class Listener {
 
     /**
      * Adds an option to a destination name, after any options the name already has, such as
-     * {@code orders?consumer.prefetchSize=1}.
+     * {@code orders?consumer.prefetchSize=1}. An existing option that ActiveMQ would apply through the same setter,
+     * such as {@code consumer.exclusive=false} or {@code consumer.Exclusive=false}, is removed, so that the added one
+     * is the only one; the other options are kept as they are.
      *
      * @param name    the destination name, with or without options
      * @param option  the option to add, such as {@code consumer.exclusive=true}
      * @return the destination name with the option added
      */
     static String withDestinationOption(String name, String option) {
-        return name + (name.indexOf('?') >= 0 ? "&" : "?") + option;
+        int query = name.indexOf('?');
+        if (query < 0) {
+            return name + "?" + option;
+        }
+        String optionName = optionName(option);
+        StringBuilder result = new StringBuilder(name.substring(0, query + 1));
+        for (String existing : name.substring(query + 1).split("&")) {
+            if (!existing.isEmpty() && !sameOption(optionName(existing), optionName)) {
+                result.append(existing).append('&');
+            }
+        }
+        return result.append(option).toString();
+    }
+
+    private static String optionName(String option) {
+        int equals = option.indexOf('=');
+        return equals < 0 ? option : option.substring(0, equals);
+    }
+
+    // ActiveMQ applies a consumer.* option through the setter named after the rest of the name, whose first letter's
+    // case doesn't matter: consumer.Exclusive sets the same property as consumer.exclusive.
+    private static boolean sameOption(String first, String second) {
+        int prefix = first.indexOf('.') + 1;
+        return first.length() == second.length() && first.length() > prefix
+                && first.regionMatches(0, second, 0, prefix)
+                && Character.toUpperCase(first.charAt(prefix)) == Character.toUpperCase(second.charAt(prefix))
+                && first.regionMatches(prefix + 1, second, prefix + 1, first.length() - prefix - 1);
     }
 
     /**

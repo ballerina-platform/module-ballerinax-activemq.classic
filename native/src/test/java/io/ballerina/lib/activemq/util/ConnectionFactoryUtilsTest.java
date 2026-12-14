@@ -60,6 +60,19 @@ public class ConnectionFactoryUtilsTest {
         assertEquals(factory.getBrokerURL(), URL);
     }
 
+    @Test
+    public void aCapitalizedBrokerUrlCantOverrideTheUrlParameter() throws Exception {
+        // ActiveMQ ignores the case of a property's first letter, so BrokerURL would set the broker URL.
+        Properties properties = ConnectionFactoryUtils.buildConnectionProperties(
+                connectionProperties(Map.of("BrokerURL", "tcp://other:61616", "nonBlockingRedelivery", "true")));
+        assertFalse(properties.containsKey("BrokerURL"));
+        assertEquals(properties.getProperty("nonBlockingRedelivery"), "true");
+
+        ConnectionConfig config = new ConnectionConfig(null, null, "client", null, false, true, null, null,
+                connectionProperties(Map.of("BrokerURL", "tcp://other:61616")));
+        assertEquals(ConnectionFactoryUtils.createConnectionFactory(URL, config).getBrokerURL(), URL);
+    }
+
     @SuppressWarnings("unchecked")
     private static BMap<BString, BString> connectionProperties(Map<String, String> entries) {
         BMap<BString, BString> map = (BMap<BString, BString>) (BMap<?, ?>) ValueCreator.createMapValue(

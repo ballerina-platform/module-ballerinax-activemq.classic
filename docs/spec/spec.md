@@ -108,7 +108,7 @@ public type ConnectionConfiguration record {
 | `redeliveryPolicy` | See [Redelivery Policy](#25-redelivery-policy). |
 | `properties` | Additional ActiveMQ connection factory properties. |
 
-A dedicated field takes precedence over the same entry in `properties`. The broker URL is always the `url` parameter: `brokerURL` and `java.naming.provider.url` entries are ignored with a warning. Because `optimizeAcknowledgements` and `setAlwaysSessionAsync` have default values, the `optimizeAcknowledge` and `alwaysSessionAsync` entries in `properties` are always ignored.
+A dedicated field takes precedence over the same entry in `properties`. The broker URL is always the `url` parameter: `brokerURL` (or `BrokerURL`) and `java.naming.provider.url` entries are ignored with a warning. Because `optimizeAcknowledgements` and `setAlwaysSessionAsync` have default values, the `optimizeAcknowledge` and `alwaysSessionAsync` entries in `properties` are always ignored.
 
 ### 2.3. Secure Communication
 

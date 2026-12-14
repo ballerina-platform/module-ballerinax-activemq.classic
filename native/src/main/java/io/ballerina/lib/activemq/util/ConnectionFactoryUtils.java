@@ -136,7 +136,7 @@ public final class ConnectionFactoryUtils {
         Properties properties = new Properties();
         for (BString key : additionalProperties.getKeys()) {
             String name = key.getValue();
-            if (BROKER_URL_PROPERTIES.contains(name)) {
+            if (isBrokerUrlProperty(name)) {
                 ERR_OUT.println("Ignoring the '" + name + "' connection property: the broker URL is set by the url "
                         + "parameter");
                 continue;
@@ -144,5 +144,14 @@ public final class ConnectionFactoryUtils {
             properties.put(name, additionalProperties.getStringValue(key).getValue());
         }
         return properties;
+    }
+
+    // ActiveMQ sets a property through the setter named after it, whose first letter's case doesn't matter, so
+    // BrokerURL sets the broker URL just as brokerURL does.
+    private static boolean isBrokerUrlProperty(String name) {
+        return !name.isEmpty() && BROKER_URL_PROPERTIES.stream().anyMatch(property ->
+                name.length() == property.length()
+                        && Character.toUpperCase(name.charAt(0)) == Character.toUpperCase(property.charAt(0))
+                        && name.regionMatches(1, property, 1, name.length() - 1));
     }
 }

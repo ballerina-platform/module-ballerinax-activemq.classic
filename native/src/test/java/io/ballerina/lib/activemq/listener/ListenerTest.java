@@ -74,6 +74,27 @@ public class ListenerTest {
                 Map.of("consumer.prefetchSize", "1", "consumer.exclusive", "true"));
     }
 
+    @Test
+    public void destinationOptionReplacesAnExistingExclusiveOption() {
+        String name = Listener.withDestinationOption("orders?consumer.exclusive=false&consumer.prefetchSize=1",
+                "consumer.exclusive=true");
+
+        assertEquals(name, "orders?consumer.prefetchSize=1&consumer.exclusive=true");
+        assertEquals(new ActiveMQQueue(name).getOptions(),
+                Map.of("consumer.prefetchSize", "1", "consumer.exclusive", "true"));
+    }
+
+    @Test
+    public void destinationOptionReplacesAnOptionForTheSameSetter() {
+        // ActiveMQ sets consumer.Exclusive through setExclusive too.
+        assertEquals(Listener.withDestinationOption("orders?consumer.Exclusive=false&consumer.dispatchAsync=true",
+                "consumer.exclusive=true"), "orders?consumer.dispatchAsync=true&consumer.exclusive=true");
+        // A different prefix or property is a different option.
+        assertEquals(Listener.withDestinationOption("orders?Consumer.exclusive=false&consumer.exclusives=1",
+                "consumer.exclusive=true"),
+                "orders?Consumer.exclusive=false&consumer.exclusives=1&consumer.exclusive=true");
+    }
+
     private static <T> T closeTrackingProxy(Class<T> type, String name, List<String> closeOrder) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
                 (proxy, method, args) -> {
