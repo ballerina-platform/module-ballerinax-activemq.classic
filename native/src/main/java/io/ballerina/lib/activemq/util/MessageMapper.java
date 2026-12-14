@@ -122,9 +122,11 @@ public class MessageMapper {
             Pattern.DOTALL);
     private static final Pattern XML_CHARACTER = Pattern.compile("Unexpected character '.' \\(code \\d+\\)",
             Pattern.DOTALL);
-    // The value a conversion error found in a field, which runs to the last quote of its line:
+    // The value a conversion error found in a field, up to the quote that ends it: the one followed by the next
+    // field's line, the end of the details, or the end of the text. A string value can itself contain a line break:
     // "field 'password' in record 'Account' should be of type 'int', found '"secret"'".
-    private static final Pattern FOUND_VALUE = Pattern.compile(", found '.*'");
+    private static final Pattern FOUND_VALUE =
+            Pattern.compile(", found '.*?'(?=\\r?\\n\\t\\t|\"\\}|$)", Pattern.DOTALL);
 
     /** Converts a JMS message to a Ballerina message record shaped by bTypedesc's payload field. */
     public static BMap<BString, Object> toBallerinaMessage(Message message, BTypedesc bTypedesc)
@@ -613,6 +615,10 @@ public class MessageMapper {
         }
         Object scheduledRepeat = bMsg.get(SCHEDULED_REPEAT);
         if (scheduledRepeat instanceof Long l) {
+            // Narrowing would wrap a value outside the int range, such as -4294967296 to 0, past ActiveMQ's checks.
+            if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
+                throw new JMSException("scheduledRepeat must be between 0 and the broker's limit, but was " + l);
+            }
             jmsMsg.setIntProperty(AMQ_SCHEDULED_REPEAT, l.intValue());
         }
         Object scheduledCron = bMsg.get(SCHEDULED_CRON);

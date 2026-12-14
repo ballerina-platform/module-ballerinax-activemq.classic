@@ -23,6 +23,9 @@ import jakarta.jms.Session;
 import org.testng.annotations.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -71,6 +74,28 @@ public class MessageReceiverTest {
 
         assertFalse(closesLater, "a stop from elsewhere should wait for the close");
         assertEquals(closed.getCount(), 0L);
+    }
+
+    @Test(timeOut = 20000)
+    public void aStoppedReceiverDoesntStartConsuming() throws Exception {
+        List<Object> listeners = new ArrayList<>();
+        MessageConsumer consumer = (MessageConsumer) Proxy.newProxyInstance(MessageConsumer.class.getClassLoader(),
+                new Class<?>[] {MessageConsumer.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "setMessageListener" -> {
+                        listeners.add(args[0]);
+                        yield null;
+                    }
+                    case "close" -> null;
+                    default -> throw new AssertionError("Unexpected JMS operation: " + method.getName());
+                });
+        MessageReceiver receiver = new MessageReceiver(session(), consumer, null);
+
+        // Detached after a starting listener copied its receivers.
+        receiver.stop();
+        receiver.consume();
+
+        // Only the stop cleared the listener; nothing registered it again.
+        assertEquals(listeners, Collections.singletonList(null));
     }
 
     @FunctionalInterface

@@ -264,7 +264,7 @@ record {|*classic:Message; string payload;|}? message = check consumer->receive(
 |---|---|---|---|
 | `anydata` (plain `classic:Message`) | `byte[]` (UTF-8) | `map<classic:Property>` | `byte[]` |
 | `string` | Text | Error | Error |
-| `xml` or an XML subtype | Parsed XML, which must fit the declared type, such as `xml<xml:Element>` | Error | Error |
+| `xml` or an XML subtype | Parsed XML. A singleton subtype, such as `xml:Element`, must hold one item of its kind, and a sequence type constrained to item kinds, such as `xml<xml:Element>` or `xml<xml:Element\|xml:Comment>`, only items of those kinds | Error | Error |
 | `map` | Error | `map<classic:Property>`, converted to a narrower map type such as `map<string>`; an entry of another type is an error | Error |
 | Record | Error | Converted to the record | Error |
 | `byte[]` | Error | Error | `byte[]` |
@@ -300,7 +300,7 @@ These fields map to the ActiveMQ scheduler properties. The broker must be config
 |---|---|---|
 | `scheduledDelay` | `AMQ_SCHEDULED_DELAY` | Delay in milliseconds before first delivery. |
 | `scheduledPeriod` | `AMQ_SCHEDULED_PERIOD` | Period in milliseconds between repeated deliveries. |
-| `scheduledRepeat` | `AMQ_SCHEDULED_REPEAT` | Additional deliveries after the first, zero or more. A negative value is rejected and the send returns an error. Use together with `scheduledPeriod`. |
+| `scheduledRepeat` | `AMQ_SCHEDULED_REPEAT` | Additional deliveries after the first, from zero up to the broker's limit, set by its `maxRepeatAllowed` scheduler setting (1000 by default). A negative value, or one outside the `int` range, returns an error. Use together with `scheduledPeriod`. |
 | `scheduledCron` | `AMQ_SCHEDULED_CRON` | Cron expression for the schedule, in the five-field Unix format, such as `0 12 * * *`. If `scheduledDelay` is also set, delivery starts that many milliseconds after each cron time. If `scheduledPeriod` and `scheduledRepeat` are also set, the repeated deliveries run each time the cron expression fires. |
 
 ## 5. Message Producer

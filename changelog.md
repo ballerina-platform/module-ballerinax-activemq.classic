@@ -57,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then returning a timeout error: closing the consumer waits for that `onMessage` to return. They now return at
   once, and the consumer, and for a stop the connection, are closed once that `onMessage` returns.
 - Fixed a `detach` while the `Listener` started or stopped ending that start or stop early, so that the other
-  services weren't stopped and the connection wasn't closed.
+  services weren't stopped and the connection wasn't closed, and a service attached while the `Listener` started
+  never receiving messages.
 - Fixed `detach` on a `Listener` the service isn't attached to stopping the service's receiver on its own
   listener. It now returns an error.
 - Fixed `receive` failing for a message type given through a type alias, or a read-only type whose record isn't
@@ -68,7 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed data binding errors including the values a record conversion found in the payload, which can be
   sensitive. The field and its expected type are still named.
 - Fixed `SendOptions.scheduledRepeat` being documented as repeating forever at `-1`: ActiveMQ rejects a negative
-  value, and the send returns an error.
+  value, and the send returns an error. A value outside the `int` range, which wrapped to another value, now
+  returns an error too.
 - Fixed a `Listener` losing messages while stopping. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE`
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and

@@ -121,6 +121,10 @@ public final class ActiveMQSettlementUtil {
             return deliveries.contains(DeliveryKey.of(message));
         }
 
+        boolean isEmpty() {
+            return deliveries.isEmpty();
+        }
+
         long drops() {
             return drops;
         }
@@ -667,8 +671,11 @@ public final class ActiveMQSettlementUtil {
                     tracked.remove();
                 }
             }
-            boolean complete = scope.drops() <= dropsSettled;
-            dropsSettled = Math.max(dropsSettled, scope.drops());
+            // A drop since the scope was captured removed the oldest delivery, which the scope covered unless it was
+            // empty.
+            boolean droppedSince = drops > scope.drops() && !scope.isEmpty();
+            boolean complete = scope.drops() <= dropsSettled && !droppedSince;
+            dropsSettled = Math.max(dropsSettled, droppedSince ? drops : scope.drops());
             adjustInflight(-taken.size());
             return new Taken(taken, complete);
         }

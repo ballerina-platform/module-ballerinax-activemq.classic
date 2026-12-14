@@ -456,18 +456,18 @@ function testDataBindingConstrainedXmlChecksItsItems() returns error? {
 function testDataBindingErrorLeavesOutTheFieldValues() returns error? {
     check drainQueue("it.databind.secret.queue");
     MessageProducer producer = check new (brokerUrl, username = username, password = password);
-    check producer->send({user: "bob", password: "hunter2-secret"}, {queueName: "it.databind.secret.queue"});
+    check producer->send({user: "bob", code: "value-to-hide"}, {queueName: "it.databind.secret.queue"});
     check producer->close();
 
     MessageConsumer consumer = check new (brokerUrl,
         username = username, password = password, destination = {queueName: "it.databind.secret.queue"});
-    record {|*Message; record {|string user; int password;|} payload;|}|error? received = consumer->receive(5000);
+    record {|*Message; record {|string user; int code;|} payload;|}|error? received = consumer->receive(5000);
     check consumer->close();
     if received !is error {
-        test:assertFail("a string password shouldn't bind to an int field");
+        test:assertFail("a string value shouldn't bind to an int field");
     }
-    test:assertFalse(received.message().includes("hunter2-secret"), received.message());
-    test:assertTrue(received.message().includes("password"), "the error should still name the field");
+    test:assertFalse(received.message().includes("value-to-hide"), received.message());
+    test:assertTrue(received.message().includes("code"), "the error should still name the field");
 }
 
 @test:Config {

@@ -52,6 +52,17 @@ public class MessageMapperTest {
                         "{\"message\":\"'map<json>' value cannot be converted to 'Account': \n\t\tfield 'password' in "
                                 + "record 'Account' should be of type 'int'\n\t\tfield 'user' in record 'Account' "
                                 + "should be of type 'string'\"}"},
+                // A string value can contain a line break, which the details keep.
+                {"{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' in "
+                        + "record 'Account' should be of type 'int', found '\"line1-secret\nline2-...'\n\t\tfield "
+                        + "'user' in record 'Account' should be of type 'string', found '1'\"}",
+                        "{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' "
+                                + "in record 'Account' should be of type 'int'\n\t\tfield 'user' in record 'Account' "
+                                + "should be of type 'string'\"}"},
+                {"{\"message\":\"'map<anydata>' value cannot be converted to 'map<int>': \n\t\tmap field 'password' "
+                        + "should be of type 'int', found '\"line1-secret\nline2-...'\"}",
+                        "{\"message\":\"'map<anydata>' value cannot be converted to 'map<int>': \n\t\tmap field "
+                                + "'password' should be of type 'int'\"}"},
         };
     }
 

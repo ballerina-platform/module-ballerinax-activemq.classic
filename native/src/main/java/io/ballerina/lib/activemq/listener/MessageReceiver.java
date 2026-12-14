@@ -108,6 +108,10 @@ public class MessageReceiver implements MessageListener {
      * @throws JMSException if registering the listener fails
      */
     public void consume() throws JMSException {
+        // A receiver stopped meanwhile, such as by a detach while the listener starts, stays stopped.
+        if (closed.get()) {
+            return;
+        }
         this.consumer.setMessageListener(this);
     }
 

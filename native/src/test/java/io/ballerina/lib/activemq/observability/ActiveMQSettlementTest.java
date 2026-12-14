@@ -247,6 +247,20 @@ public class ActiveMQSettlementTest {
     }
 
     @Test
+    public void aDropOfACapturedDeliveryAfterTheScopeMakesItIncomplete() throws JMSException {
+        Session session = session();
+        for (int i = 0; i < ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES; i++) {
+            track(session, 6, "ID:" + i, 0);
+        }
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        // Arrives before the settlement and drops the oldest delivery, which the scope covered.
+        track(session, 6, "ID:new", 0);
+        SettledBatch batch = ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED, scope);
+        assertEquals(batch.messages().size(), ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES - 1);
+        assertFalse(batch.complete());
+    }
+
+    @Test
     public void aDropAfterTheScopeIsLeftForTheNextSettlement() throws JMSException {
         Session session = session();
         ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
