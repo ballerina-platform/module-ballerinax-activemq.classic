@@ -25,7 +25,7 @@
             "id": "$service.onMessage",
             "name": "onMessage",
             "kind": "remote",
-            "doc": "Invoked for each message delivered from the configured queue or topic, one at a time and in order. In AUTO_ACKNOWLEDGE and DUPS_OK_ACKNOWLEDGE modes the message is acknowledged when onMessage returns normally; a topic service in DUPS_OK_ACKNOWLEDGE mode behaves as in AUTO_ACKNOWLEDGE mode. In CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED modes, settle it through the caller; in SESSION_TRANSACTED mode, a message left unsettled is acknowledged by the next commit. If onMessage returns an error or panics, the session's unsettled messages are handed back for redelivery in every acknowledgement mode; a message that was already acknowledged or committed stays settled. Once the redelivery policy is exhausted, the broker's dead-letter policy applies: by default, a persistent message goes to ActiveMQ.DLQ, and a non-persistent message or a non-durable topic subscription's message is discarded.",
+            "doc": "Invoked for each message delivered from the configured queue or topic, one at a time. By default, later messages wait while a failed message's redelivery delay is pending, so messages are handled in order; setting the nonBlockingRedelivery connection property through the listener's properties lets them arrive before the retry. In AUTO_ACKNOWLEDGE and DUPS_OK_ACKNOWLEDGE modes the message is acknowledged when onMessage returns normally; a topic service in DUPS_OK_ACKNOWLEDGE mode behaves as in AUTO_ACKNOWLEDGE mode. In CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED modes, settle it through the caller; in SESSION_TRANSACTED mode, a message left unsettled is acknowledged by the next commit. If onMessage returns an error or panics, the session's unsettled messages are handed back for redelivery in every acknowledgement mode; a message that was already acknowledged or committed stays settled. Once the redelivery policy is exhausted, the broker's dead-letter policy applies: by default, a persistent message goes to ActiveMQ.DLQ, and a non-persistent message or a non-durable topic subscription's message is discarded.",
             "presence": "required",
             "params": [
               {
@@ -60,7 +60,7 @@
             "id": "$service.onError",
             "name": "onError",
             "kind": "remote",
-            "doc": "Invoked asynchronously when a message's payload cannot be bound to the declared type, or when onMessage returns an error, on every delivery attempt. In both cases the message is handed back for redelivery in every acknowledgement mode, as described for onMessage. A panic in onMessage is not passed to onError; it is printed to standard error. Without onError, the error is printed to standard error. If onError panics, consumption for that service stops.",
+            "doc": "Invoked asynchronously when a message's payload cannot be bound to the declared type, or when onMessage returns an error, on every delivery attempt. onError only reports the error. Redelivery is decided as described for onMessage: the session's unsettled messages are handed back in every acknowledgement mode, and a message that onMessage already acknowledged or committed stays settled, even if onMessage then returns an error. A panic in onMessage is not passed to onError; it is printed to standard error. Without onError, the error is printed to standard error. If onError panics, consumption for that service stops.",
             "presence": "optional",
             "params": [
               {

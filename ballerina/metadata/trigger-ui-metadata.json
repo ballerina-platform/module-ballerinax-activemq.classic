@@ -97,6 +97,37 @@
                   "optional": false,
                   "advanced": false
                 }
+              },
+              "exclusive": {
+                "key": "exclusive",
+                "default": "false",
+                "metadata": {
+                  "label": "Exclusive",
+                  "description": "Request ActiveMQ's exclusive consumer behaviour for the queue: the broker delivers its messages to one consumer at a time, and another consumer takes over if that one disconnects."
+                },
+                "widget": {
+                  "widgetKind": "FLAG",
+                  "selected": true,
+                  "ballerinaType": "boolean"
+                },
+                "source": {
+                  "construct": {
+                    "kind": "SERVICE_ANNOTATION"
+                  },
+                  "argument": {
+                    "originalName": "ServiceConfig"
+                  },
+                  "module": {
+                    "name": "classic"
+                  },
+                  "path": "exclusive"
+                },
+                "state": {
+                  "enabled": true,
+                  "editable": true,
+                  "optional": true,
+                  "advanced": true
+                }
               }
             },
             "source": {
@@ -388,43 +419,6 @@
         "key": "messageSelector",
         "placeholder": "priority = 'high'",
         "default": ""
-      },
-      {
-        "target": {
-          "kind": "serviceAnnotationField",
-          "serviceType": "$service",
-          "annotation": "$serviceConfig",
-          "path": "exclusive"
-        },
-        "metadata": {
-          "label": "Exclusive",
-          "description": "Request ActiveMQ's exclusive consumer behaviour for the destination: the broker delivers its messages to one consumer at a time, and another consumer takes over if that one disconnects."
-        },
-        "source": {
-          "construct": {
-            "kind": "SERVICE_ANNOTATION"
-          },
-          "argument": {
-            "originalName": "ServiceConfig"
-          },
-          "module": {
-            "name": "classic"
-          },
-          "path": "exclusive"
-        },
-        "state": {
-          "enabled": true,
-          "editable": true,
-          "optional": true,
-          "advanced": true
-        },
-        "key": "exclusive",
-        "default": "false",
-        "widget": {
-          "widgetKind": "FLAG",
-          "selected": true,
-          "ballerinaType": "boolean"
-        }
       },
       {
         "target": {
@@ -740,7 +734,7 @@
               "default": "",
               "metadata": {
                 "label": "Properties",
-                "description": "Additional ActiveMQ connection properties as key-value pairs, for example nonBlockingRedelivery. A dedicated field takes precedence over the same property in this map."
+                "description": "Additional ActiveMQ connection properties as key-value pairs, for example nonBlockingRedelivery. A dedicated field such as the client ID takes precedence over the same property in this map. Set the broker URL only in Broker URL, not as brokerURL here."
               },
               "state": {
                 "advanced": true,
