@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `exclusive: true` dropping the options a queue or topic name already had, such as
   `orders?consumer.prefetchSize=1`. The exclusive option is now added to the existing ones, replacing an
   exclusive option the name already had.
+- Fixed stopping or detaching a service from its own `onMessage` waiting 30 seconds and then returning a
+  timeout error: closing the consumer waits for that `onMessage` to return. The close now completes once it does.
 - Fixed a `Listener` losing messages while stopping. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE`
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and

@@ -365,19 +365,29 @@ public final class ActiveMQObservabilityUtil {
         return TRACE_CONTEXT_FIELDS.contains(name);
     }
 
-    // The trace context a sender wrote into a received message; empty when it carries no traceparent.
-    static Map<String, String> traceContextOf(Message message) throws JMSException {
+    // The trace context a sender wrote into a received message; empty when it carries no traceparent. A field that
+    // can't be read as a string, such as a map property, counts as absent, so it can't stop the message from being
+    // traced or tracked.
+    static Map<String, String> traceContextOf(Message message) {
         Map<String, String> traceContext = new HashMap<>();
-        if (message.getStringProperty(ActiveMQObservabilityConstants.TRACEPARENT) == null) {
+        if (traceContextField(message, ActiveMQObservabilityConstants.TRACEPARENT) == null) {
             return traceContext;
         }
         for (String field : TRACE_CONTEXT_FIELDS) {
-            String value = message.getStringProperty(field);
+            String value = traceContextField(message, field);
             if (value != null) {
                 traceContext.put(field, value);
             }
         }
         return traceContext;
+    }
+
+    private static String traceContextField(Message message, String field) {
+        try {
+            return message.getStringProperty(field);
+        } catch (JMSException e) {
+            return null;
+        }
     }
 
     // A trace context the user set on the message wins, as in the other connectors: a message that already carries a

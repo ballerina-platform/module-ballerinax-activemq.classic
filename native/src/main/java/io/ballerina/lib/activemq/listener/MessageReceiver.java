@@ -40,6 +40,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MessageReceiver implements MessageListener {
     private static final long STOP_TIMEOUT_MS = 30000;
     private static final PrintStream ERR_OUT = System.err;
+    // The receiver whose message the current thread is delivering, if any.
+    private static final ThreadLocal<MessageReceiver> DELIVERING = new ThreadLocal<>();
 
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -73,7 +75,22 @@ public class MessageReceiver implements MessageListener {
      */
     @Override
     public void onMessage(Message message) {
-        this.messageDispatcher.onMessage(message);
+        whileDelivering(() -> this.messageDispatcher.onMessage(message));
+    }
+
+    // Runs a delivery, so that stop() can tell when it is called from it.
+    void whileDelivering(Runnable delivery) {
+        MessageReceiver previous = DELIVERING.get();
+        DELIVERING.set(this);
+        try {
+            delivery.run();
+        } finally {
+            if (previous == null) {
+                DELIVERING.remove();
+            } else {
+                DELIVERING.set(previous);
+            }
+        }
     }
 
     /**
@@ -97,11 +114,14 @@ public class MessageReceiver implements MessageListener {
      * <p>
      * Then closes the JMS consumer and session on a dedicated thread, bounded by a 30-second timeout,
      * since closing them from the JMS delivery thread itself (e.g. from within {@code onMessage}) can
-     * deadlock in some providers. Closing the consumer waits for a message in progress to complete.
+     * deadlock in some providers. Closing the consumer waits for a message in progress to complete. Called from the
+     * delivery of one of this receiver's messages, such as a detach in onMessage, it doesn't wait for the close: the
+     * close waits for that delivery, so it completes once the delivery returns.
      *
      * @throws Exception if an error occurs during shutdown
      */
     public void stop() throws Exception {
+        boolean fromDelivery = DELIVERING.get() == this;
         if (!closed.compareAndSet(false, true)) {
             return;
         }
@@ -126,6 +146,10 @@ public class MessageReceiver implements MessageListener {
             }
         }, "activemq-listener-closer");
         closer.start();
+        if (fromDelivery) {
+            // Waiting here would wait on this delivery's own return until the timeout.
+            return;
+        }
         try {
             closer.join(STOP_TIMEOUT_MS);
             if (closer.isAlive()) {

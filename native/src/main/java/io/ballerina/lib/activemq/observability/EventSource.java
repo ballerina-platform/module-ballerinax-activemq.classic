@@ -36,7 +36,20 @@ public record EventSource(String type, String destinationTemplate, String destin
                           String handlerName) {
 
     /**
-     * The source of a producer's send or a pull consumer's receive.
+     * The source of a producer's send. A producer has no consumer group, even when it sends to a virtual topic's
+     * consumer queue.
+     *
+     * @param destination the destination, or null when it isn't known
+     * @return the source
+     */
+    public static EventSource producer(Destination destination) {
+        EventSource client = client(destination);
+        return new EventSource(client.type(), client.destinationTemplate(), client.destinationKind(),
+                ActiveMQObservabilityConstants.NONE, ActiveMQObservabilityConstants.NONE);
+    }
+
+    /**
+     * The source of a pull consumer's receive.
      *
      * @param destination the destination, or null when it isn't known
      * @return the source

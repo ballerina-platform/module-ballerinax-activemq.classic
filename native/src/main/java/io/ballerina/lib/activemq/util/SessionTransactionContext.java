@@ -116,6 +116,11 @@ public final class SessionTransactionContext {
         trace.recordSend(environment, destination, message);
     }
 
+    // Captures what the block's commit or rollback settles: call it just before that commit or rollback.
+    void captureSettlement() {
+        trace.captureSettlement(session);
+    }
+
     // Traces the end of the session's part in its transaction block.
     void finishTrace(boolean commitRequested, ActiveMQTransactionTrace.Outcome outcome, BError failure) {
         trace.finish(session, commitRequested, outcome, failure);
@@ -286,10 +291,12 @@ public final class SessionTransactionContext {
         rollbackOnly = false;
         if (failedAfterSettling) {
             // finishTrace settled what the block received; what the session received since is handed back here.
-            ActiveMQSettlementUtil.settleSessionRollback(session);
+            ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
             try {
                 rollbackSession();
+                ActiveMQSettlementUtil.settleSessionRollback(session, scope);
             } catch (JMSException e) {
+                // The session still holds the messages, and its close releases them.
                 ERR_OUT.println("Failed to roll back the session after a processing failure: " + e.getMessage());
             }
         }

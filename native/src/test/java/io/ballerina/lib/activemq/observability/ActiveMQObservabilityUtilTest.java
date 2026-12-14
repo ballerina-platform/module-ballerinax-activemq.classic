@@ -21,6 +21,8 @@ package io.ballerina.lib.activemq.observability;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil.ServerEndpoint;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
+import jakarta.jms.Message;
+import jakarta.jms.MessageFormatException;
 import org.apache.activemq.command.ActiveMQBytesMessage;
 import org.apache.activemq.command.ActiveMQMapMessage;
 import org.apache.activemq.command.ActiveMQObjectMessage;
@@ -32,8 +34,10 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Set;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -113,6 +117,47 @@ public class ActiveMQObservabilityUtilTest {
         assertEquals(ActiveMQObservabilityUtil.consumerGroup("Consumer.A.orders", null), "none");
         assertEquals(ActiveMQObservabilityUtil.consumerGroup("Consumer..VirtualTopic.orders", null), "none");
         assertEquals(ActiveMQObservabilityUtil.consumerGroup(null, null), "none");
+    }
+
+    @Test
+    public void aProducerHasNoConsumerGroup() {
+        ActiveMQQueue queue = new ActiveMQQueue("Consumer.A.VirtualTopic.orders");
+        assertEquals(EventSource.client(queue).consumerGroup(), "A");
+        EventSource producer = EventSource.producer(queue);
+        assertEquals(producer.consumerGroup(), "none");
+        assertEquals(producer.type(), "client");
+        assertEquals(producer.destinationTemplate(), EventSource.client(queue).destinationTemplate());
+        assertEquals(producer.destinationKind(), "queue");
+    }
+
+    @Test
+    public void anUnreadableTraceparentCountsAsAbsent() {
+        Message message = messageWithProperties(Map.of("tracestate", "vendor=1"), Set.of("traceparent"));
+        assertTrue(ActiveMQObservabilityUtil.traceContextOf(message).isEmpty());
+    }
+
+    @Test
+    public void anUnreadableOptionalTraceFieldIsLeftOut() {
+        String traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        Message message = messageWithProperties(Map.of("traceparent", traceparent, "baggage", "user=1"),
+                Set.of("tracestate"));
+        assertEquals(ActiveMQObservabilityUtil.traceContextOf(message),
+                Map.of("traceparent", traceparent, "baggage", "user=1"));
+    }
+
+    // A message with string properties, where reading any of the unreadable ones fails, as for a map property.
+    private static Message messageWithProperties(Map<String, String> properties, Set<String> unreadable) {
+        return (Message) Proxy.newProxyInstance(Message.class.getClassLoader(), new Class<?>[] {Message.class},
+                (proxy, method, args) -> {
+                    if (!"getStringProperty".equals(method.getName())) {
+                        throw new AssertionError("Unexpected JMS operation: " + method.getName());
+                    }
+                    String name = (String) args[0];
+                    if (unreadable.contains(name)) {
+                        throw new MessageFormatException("Property " + name + " can't be read as a string");
+                    }
+                    return properties.get(name);
+                });
     }
 
     @Test
