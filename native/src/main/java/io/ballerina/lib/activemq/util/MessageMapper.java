@@ -56,7 +56,12 @@ import jakarta.jms.Topic;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Enumeration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -305,8 +310,8 @@ public class MessageMapper {
             if (typeTag == TypeTags.XML_TAG) {
                 // Returned as parsed: a conversion would rewrite a mixed sequence. A sequence constrained to one kind
                 // of item, such as xml<xml:Element>, must hold only that kind.
-                XmlNodeType itemKind = constrainedItemKind(payloadType);
-                if (itemKind != null && !holdsOnly(xmlPayload, itemKind)) {
+                Set<XmlNodeType> allowedKinds = allowedItemKinds(payloadType);
+                if (allowedKinds != null && !holdsOnly(xmlPayload, allowedKinds)) {
                     throw new ActiveMQDatabindingException(
                             String.format("Data binding failed: Cannot bind XML payload to type '%s': it holds "
                                     + "items of another kind", payloadType));
@@ -333,37 +338,61 @@ public class MessageMapper {
                         + "Expected 'string' or 'xml'", payloadType));
     }
 
-    // The one kind of item an xml sequence type allows, such as ELEMENT for xml<xml:Element>; null for xml itself or
-    // a type that allows several kinds.
-    private static XmlNodeType constrainedItemKind(Type xmlType) {
-        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_ELEMENT_SEQUENCE)) {
-            return XmlNodeType.ELEMENT;
-        }
-        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_COMMENT_SEQUENCE)) {
-            return XmlNodeType.COMMENT;
-        }
-        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_PI_SEQUENCE)) {
-            return XmlNodeType.PI;
-        }
-        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_TEXT_SEQUENCE)) {
-            return XmlNodeType.TEXT;
+    // The kinds of item an xml sequence type allows, such as ELEMENT for xml<xml:Element> or all four for xml; null
+    // for a type this can't tell, which is then returned as parsed, as before.
+    private static Set<XmlNodeType> allowedItemKinds(Type xmlType) {
+        for (Map.Entry<Type, Set<XmlNodeType>> sequenceType : XmlSequenceTypes.ALL) {
+            if (TypeUtils.isSameType(xmlType, sequenceType.getKey())) {
+                return sequenceType.getValue();
+            }
         }
         return null;
     }
 
-    // Whether every item of the XML value is of the given kind. An empty sequence holds none of another kind.
-    private static boolean holdsOnly(BXml xml, XmlNodeType kind) {
+    // Whether every item of the XML value is of one of the given kinds. An empty sequence holds none of another kind.
+    private static boolean holdsOnly(BXml xml, Set<XmlNodeType> kinds) {
         if (xml.getNodeType() != XmlNodeType.SEQUENCE) {
-            return xml.getNodeType() == kind;
+            return kinds.contains(xml.getNodeType());
         }
         for (int i = 0; i < xml.size(); i++) {
-            if (!holdsOnly(xml.getItem(i), kind)) {
+            if (!holdsOnly(xml.getItem(i), kinds)) {
                 return false;
             }
         }
         return true;
     }
 
+    // Every xml sequence type with a constraint made of item kinds, such as xml<xml:Element|xml:Comment>, and the
+    // kinds it allows. Built once, when first needed; if it can't be built, no constraint is checked.
+    private static final class XmlSequenceTypes {
+
+        static final List<Map.Entry<Type, Set<XmlNodeType>>> ALL = build();
+
+        private static List<Map.Entry<Type, Set<XmlNodeType>>> build() {
+            try {
+                List<XmlNodeType> kinds = List.of(XmlNodeType.ELEMENT, XmlNodeType.COMMENT, XmlNodeType.PI,
+                        XmlNodeType.TEXT);
+                List<Type> itemTypes = List.of(PredefinedTypes.TYPE_ELEMENT, PredefinedTypes.TYPE_COMMENT,
+                        PredefinedTypes.TYPE_PROCESSING_INSTRUCTION, PredefinedTypes.TYPE_TEXT);
+                List<Map.Entry<Type, Set<XmlNodeType>>> types = new ArrayList<>();
+                for (int mask = 1; mask < 1 << kinds.size(); mask++) {
+                    List<Type> members = new ArrayList<>();
+                    Set<XmlNodeType> allowed = EnumSet.noneOf(XmlNodeType.class);
+                    for (int i = 0; i < kinds.size(); i++) {
+                        if ((mask & (1 << i)) != 0) {
+                            members.add(itemTypes.get(i));
+                            allowed.add(kinds.get(i));
+                        }
+                    }
+                    Type constraint = members.size() == 1 ? members.get(0) : TypeCreator.createUnionType(members);
+                    types.add(Map.entry(TypeCreator.createXMLType(constraint, false), Set.copyOf(allowed)));
+                }
+                return List.copyOf(types);
+            } catch (RuntimeException e) {
+                return List.of();
+            }
+        }
+    }
     /**
      * Parses a TextMessage body as XML. The body is parsed as a fragment inside a wrapper element, which keeps
      * leading and trailing whitespace as text items (document parsing drops it). A body that starts with an XML

@@ -36,6 +36,7 @@ import jakarta.jms.Topic;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.ActiveMQMessageConsumer;
 
+import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -56,6 +57,7 @@ import static io.ballerina.lib.activemq.util.CommonUtils.getAcknowledgementMode;
 public final class Listener {
     static final String NATIVE_CONNECTION = "native.connection";
     static final String NATIVE_SERVICE_LIST = "native.service.list";
+    private static final PrintStream ERR_OUT = System.err;
     static final String NATIVE_SERVICE = "native.service";
     static final String NATIVE_RECEIVER = "native.receiver";
     static final String LISTENER_STARTED = "listener.started";
@@ -256,34 +258,15 @@ public final class Listener {
      * Gracefully stops the ActiveMQ listener. Stops all message receivers first, then stops and
      * closes the JMS connection. Services get no new messages, messages in progress complete, and
      * undelivered messages are returned to the broker for queues and durable subscriptions
-     * (non-durable topic subscriptions end, so they aren't kept).
+     * (non-durable topic subscriptions end, so they aren't kept). Called from a service's
+     * {@code onMessage}, it returns at once, and the connection is stopped and closed once that
+     * {@code onMessage} has returned.
      *
      * @param bListener  the Ballerina listener object
      * @return null on success, BError on failure
      */
     public static Object gracefulStop(BObject bListener) {
-        Connection nativeConnection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = servicesOf(bListener);
-        try {
-            for (BObject bService: bServices) {
-                MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
-                // A service detached meanwhile has no receiver.
-                if (receiver != null) {
-                    receiver.stop();
-                }
-            }
-            nativeConnection.stop();
-            nativeConnection.close();
-        } catch (Exception e) {
-            String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
-            return createError(ACTIVEMQ_ERROR,
-                    String.format(
-                            "Error occurred while gracefully stopping the Ballerina ActiveMQ listener: %s", errorMsg),
-                    e);
-        } finally {
-            ActiveMQConnectionObserver.connectionClosed(nativeConnection);
-        }
-        return null;
+        return stopListener(bListener, "gracefully stopping");
     }
 
     /**
@@ -296,26 +279,60 @@ public final class Listener {
      * @return null on success, BError on failure
      */
     public static Object immediateStop(BObject bListener) {
+        return stopListener(bListener, "immediately stopping");
+    }
+
+    // Stops every receiver, then stops and closes the connection. A receiver stopped from its own delivery closes
+    // only once that delivery returns, and closing the connection before it would race with that close, so the
+    // connection is then closed in the background after it.
+    private static Object stopListener(BObject bListener, String action) {
         Connection nativeConnection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = servicesOf(bListener);
+        List<MessageReceiver> closingLater = new ArrayList<>();
+        boolean closesNow = true;
         try {
-            for (BObject bService: bServices) {
+            for (BObject bService: servicesOf(bListener)) {
                 MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
-                if (receiver != null) {
-                    receiver.stop();
+                // A service detached meanwhile has no receiver.
+                if (receiver != null && receiver.stop()) {
+                    closingLater.add(receiver);
                 }
+            }
+            if (!closingLater.isEmpty()) {
+                closesNow = false;
+                closeAfter(closingLater, nativeConnection, action);
+                return null;
             }
             nativeConnection.stop();
             nativeConnection.close();
         } catch (Exception e) {
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
             return createError(ACTIVEMQ_ERROR,
-                    String.format("Error occurred while immediately stopping the Ballerina ActiveMQ listener: %s",
-                            errorMsg), e);
+                    String.format("Error occurred while %s the Ballerina ActiveMQ listener: %s", action, errorMsg), e);
         } finally {
-            ActiveMQConnectionObserver.connectionClosed(nativeConnection);
+            if (closesNow) {
+                ActiveMQConnectionObserver.connectionClosed(nativeConnection);
+            }
         }
         return null;
+    }
+
+    // Stops and closes the connection once the receivers have closed. Nothing waits for it, so a failure is printed.
+    private static void closeAfter(List<MessageReceiver> receivers, Connection connection, String action) {
+        Thread stopping = new Thread(() -> {
+            try {
+                for (MessageReceiver receiver : receivers) {
+                    receiver.awaitClosed();
+                }
+                connection.stop();
+                connection.close();
+            } catch (Exception e) {
+                ERR_OUT.println(String.format("Error occurred while %s the Ballerina ActiveMQ listener: %s", action,
+                        e.getMessage()));
+            } finally {
+                ActiveMQConnectionObserver.connectionClosed(connection);
+            }
+        }, "activemq-listener-stopper");
+        stopping.start();
     }
 
     /**

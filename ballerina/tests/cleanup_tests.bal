@@ -16,6 +16,7 @@
 
 import ballerina/lang.runtime;
 import ballerina/test;
+import ballerina/time;
 
 isolated int itCleanupListenerCount = 0;
 
@@ -212,4 +213,81 @@ function testItListenerDetachStopsDelivery() returns error? {
         "detach() should stop delivery -- the second message must not reach the detached service");
 
     check detachDeliveryListener.gracefulStop();
+}
+
+// How long a stop called from onMessage took, and its result; "" until it returns.
+isolated [decimal, string] selfStop = [-1, ""];
+
+isolated function recordSelfStop(decimal startedAt, error? result) {
+    decimal seconds = time:monotonicNow() - startedAt;
+    string outcome = result is error ? result.message() : "ok";
+    lock {
+        selfStop = [seconds, outcome];
+    }
+}
+
+isolated function selfStopOutcome() returns [decimal, string] {
+    lock {
+        return [selfStop[0], selfStop[1]];
+    }
+}
+
+isolated function resetSelfStop() {
+    lock {
+        selfStop = [-1, ""];
+    }
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
+function testItDetachFromItsOwnOnMessageReturnsPromptly() returns error? {
+    string queueName = "it.cleanup.selfdetach.queue";
+    check drainQueue(queueName);
+    resetSelfStop();
+    final Listener selfDetachListener = check new (brokerUrl, username = username, password = password);
+    Service svc = @ServiceConfig {
+        queueName: "it.cleanup.selfdetach.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            decimal startedAt = time:monotonicNow();
+            recordSelfStop(startedAt, selfDetachListener.detach(self));
+        }
+    };
+    check selfDetachListener.attach(svc, "it-self-detach-svc");
+    check selfDetachListener.'start();
+    check sendToQueue(BROKER_URL, queueName, "detach yourself");
+
+    _ = waitUntil(isolated function () returns boolean => selfStopOutcome()[1] != "");
+    check selfDetachListener.gracefulStop();
+    [decimal, string] [seconds, result] = selfStopOutcome();
+    test:assertEquals(result, "ok", "detach from onMessage should succeed");
+    test:assertTrue(seconds < 5d, string `detach from onMessage took ${seconds} s`);
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"],
+    dependsOn: [testItDetachFromItsOwnOnMessageReturnsPromptly]
+}
+function testItGracefulStopFromOnMessageReturnsPromptly() returns error? {
+    string queueName = "it.cleanup.selfstop.queue";
+    check drainQueue(queueName);
+    resetSelfStop();
+    final Listener selfStopListener = check new (brokerUrl, username = username, password = password);
+    Service svc = @ServiceConfig {
+        queueName: "it.cleanup.selfstop.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            decimal startedAt = time:monotonicNow();
+            recordSelfStop(startedAt, selfStopListener.gracefulStop());
+        }
+    };
+    check selfStopListener.attach(svc, "it-self-stop-svc");
+    check selfStopListener.'start();
+    check sendToQueue(BROKER_URL, queueName, "stop the listener");
+
+    _ = waitUntil(isolated function () returns boolean => selfStopOutcome()[1] != "", 45);
+    [decimal, string] [seconds, result] = selfStopOutcome();
+    test:assertEquals(result, "ok", "gracefulStop from onMessage should succeed");
+    test:assertTrue(seconds < 5d, string `gracefulStop from onMessage took ${seconds} s`);
 }

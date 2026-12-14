@@ -53,8 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `exclusive: true` dropping the options a queue or topic name already had, such as
   `orders?consumer.prefetchSize=1`. The exclusive option is now added to the existing ones, replacing an
   exclusive option the name already had.
-- Fixed stopping or detaching a service from its own `onMessage` waiting 30 seconds and then returning a
-  timeout error: closing the consumer waits for that `onMessage` to return. The close now completes once it does.
+- Fixed `detach`, `gracefulStop` and `immediateStop` called from a service's own `onMessage` waiting 30 seconds and
+  then returning a timeout error: closing the consumer waits for that `onMessage` to return. They now return at
+  once, and the consumer, and for a stop the connection, are closed once that `onMessage` returns.
 - Fixed a `detach` while the `Listener` started or stopped ending that start or stop early, so that the other
   services weren't stopped and the connection wasn't closed.
 - Fixed `detach` on a `Listener` the service isn't attached to stopping the service's receiver on its own

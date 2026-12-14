@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 public class MessageReceiverTest {
@@ -45,7 +46,7 @@ public class MessageReceiverTest {
         long start = System.nanoTime();
         receiver.whileDelivering(() -> {
             try {
-                receiver.stop();
+                assertTrue(receiver.stop(), "a stop from its own delivery should close later");
             } catch (Exception e) {
                 throw new AssertionError(e);
             }
@@ -66,8 +67,9 @@ public class MessageReceiverTest {
         });
         MessageReceiver receiver = new MessageReceiver(session(), consumer, null);
 
-        receiver.stop();
+        boolean closesLater = receiver.stop();
 
+        assertFalse(closesLater, "a stop from elsewhere should wait for the close");
         assertEquals(closed.getCount(), 0L);
     }
 

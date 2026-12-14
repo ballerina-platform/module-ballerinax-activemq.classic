@@ -25,6 +25,7 @@ import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageListener;
 import jakarta.jms.Session;
+import org.apache.activemq.ActiveMQSession;
 
 import java.io.PrintStream;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,6 +45,8 @@ public class MessageReceiver implements MessageListener {
     private static final ThreadLocal<MessageReceiver> DELIVERING = new ThreadLocal<>();
 
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    // The thread closing the consumer and session, once a stop has started it.
+    private volatile Thread closer;
 
     private final Session session;
     private final MessageConsumer consumer;
@@ -76,6 +79,11 @@ public class MessageReceiver implements MessageListener {
     @Override
     public void onMessage(Message message) {
         whileDelivering(() -> this.messageDispatcher.onMessage(message));
+    }
+
+    private boolean isConnectionClosed() {
+        return this.session instanceof ActiveMQSession activeMQSession
+                && (activeMQSession.getConnection().isClosed() || activeMQSession.getConnection().isClosing());
     }
 
     // Runs a delivery, so that stop() can tell when it is called from it.
@@ -118,12 +126,16 @@ public class MessageReceiver implements MessageListener {
      * delivery of one of this receiver's messages, such as a detach in onMessage, it doesn't wait for the close: the
      * close waits for that delivery, so it completes once the delivery returns.
      *
+     * @return true if the close completes after this call returns, because it was called from this receiver's own
+     *         delivery; the connection must then stay open until {@link #awaitClosed()} returns
      * @throws Exception if an error occurs during shutdown
      */
-    public void stop() throws Exception {
+    public boolean stop() throws Exception {
         boolean fromDelivery = DELIVERING.get() == this;
         if (!closed.compareAndSet(false, true)) {
-            return;
+            // Already stopping, perhaps by a detach earlier in this same delivery.
+            Thread closing = this.closer;
+            return fromDelivery && closing != null && closing.isAlive();
         }
         try {
             this.consumer.setMessageListener(null);
@@ -134,29 +146,51 @@ public class MessageReceiver implements MessageListener {
             // Closing the consumer below still stops delivery, so this is only reported.
             ERR_OUT.println("Failed to clear the message listener while stopping: " + e.getMessage());
         }
-        Thread closer = new Thread(() -> {
+        Thread closing = new Thread(() -> {
             try {
                 this.consumer.close();
                 this.session.close();
             } catch (JMSException e) {
                 this.messageDispatcher.onError(e);
+            } catch (RuntimeException e) {
+                // A connection closed meanwhile has already closed the consumer and session, and ActiveMQ can fail
+                // on closing them again.
+                if (!isConnectionClosed()) {
+                    this.messageDispatcher.onError(e);
+                }
             } finally {
                 // Stopping hands back what the session hadn't settled, even if a close failed.
                 ActiveMQSettlementUtil.releaseUnsettled(this.session);
             }
         }, "activemq-listener-closer");
-        closer.start();
+        this.closer = closing;
+        closing.start();
         if (fromDelivery) {
             // Waiting here would wait on this delivery's own return until the timeout.
+            return true;
+        }
+        awaitClosed();
+        return false;
+    }
+
+    /**
+     * Waits, for up to 30 seconds, for the close that {@link #stop()} started.
+     *
+     * @throws JMSException if the close is still running after that
+     */
+    void awaitClosed() throws JMSException {
+        Thread closing = this.closer;
+        if (closing == null) {
             return;
         }
         try {
-            closer.join(STOP_TIMEOUT_MS);
-            if (closer.isAlive()) {
-                throw new JMSException("Timed out while closing the ActiveMQ consumer and session");
-            }
+            closing.join(STOP_TIMEOUT_MS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return;
+        }
+        if (closing.isAlive()) {
+            throw new JMSException("Timed out while closing the ActiveMQ consumer and session");
         }
     }
 }

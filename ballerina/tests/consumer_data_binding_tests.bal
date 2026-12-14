@@ -469,3 +469,28 @@ function testDataBindingErrorLeavesOutTheFieldValues() returns error? {
     test:assertFalse(received.message().includes("hunter2-secret"), received.message());
     test:assertTrue(received.message().includes("password"), "the error should still name the field");
 }
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingXmlUnionConstraintChecksItsItems() returns error? {
+    check drainQueue("it.databind.xmlunion.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send("<a/><!-- note -->", {queueName: "it.databind.xmlunion.queue"});
+    check producer->send("<?target data?>", {queueName: "it.databind.xmlunion.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.xmlunion.queue"});
+    record {|*Message; xml<xml:Element|xml:Comment> payload;|}|error? allowed = consumer->receive(5000);
+    record {|*Message; xml<xml:Element|xml:Comment> payload;|}|error? instruction = consumer->receive(5000);
+    check consumer->close();
+    if allowed !is record {|*Message; xml<xml:Element|xml:Comment> payload;|} {
+        test:assertFail("an element and a comment should bind to xml<xml:Element|xml:Comment>");
+    }
+    test:assertEquals(allowed.payload.length(), 2);
+    if instruction !is error {
+        test:assertFail("a processing instruction shouldn't bind to xml<xml:Element|xml:Comment>");
+    }
+    test:assertTrue(instruction.message().startsWith("Data binding failed: "), instruction.message());
+}
