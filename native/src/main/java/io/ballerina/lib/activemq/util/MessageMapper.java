@@ -29,6 +29,7 @@ import io.ballerina.runtime.api.types.RecordType;
 import io.ballerina.runtime.api.types.Type;
 import io.ballerina.runtime.api.types.TypeTags;
 import io.ballerina.runtime.api.types.UnionType;
+import io.ballerina.runtime.api.types.XmlNodeType;
 import io.ballerina.runtime.api.utils.JsonUtils;
 import io.ballerina.runtime.api.utils.StringUtils;
 import io.ballerina.runtime.api.utils.TypeUtils;
@@ -116,6 +117,9 @@ public class MessageMapper {
             Pattern.DOTALL);
     private static final Pattern XML_CHARACTER = Pattern.compile("Unexpected character '.' \\(code \\d+\\)",
             Pattern.DOTALL);
+    // The value a conversion error found in a field, which runs to the last quote of its line:
+    // "field 'password' in record 'Account' should be of type 'int', found '"secret"'".
+    private static final Pattern FOUND_VALUE = Pattern.compile(", found '.*'");
 
     /** Converts a JMS message to a Ballerina message record shaped by bTypedesc's payload field. */
     public static BMap<BString, Object> toBallerinaMessage(Message message, BTypedesc bTypedesc)
@@ -265,24 +269,25 @@ public class MessageMapper {
      * while a conversion error keeps it in the details, so both are included.
      */
     private static String describe(BError error) {
-        String message = withoutPayloadText(error.getMessage());
+        String message = error.getMessage();
         if (error.getDetails() instanceof BMap<?, ?> details && !details.isEmpty()) {
-            return message + " " + details;
+            message = message + " " + details;
         }
-        return message;
+        return withoutPayloadText(message);
     }
 
     /**
-     * Leaves out the payload text a parse error quotes, which can be sensitive and reaches error messages and logs.
-     * The reason, the expected format and the position are kept. A conversion error names only types, so it has
-     * nothing to leave out.
+     * Leaves out the payload text an error quotes, which can be sensitive and reaches error messages and logs: the
+     * JSON token or XML character a parse error stopped at, and the value a conversion error found in a field. The
+     * reason, the expected format or type, the field and the position are kept.
      */
     static String withoutPayloadText(String message) {
         if (message == null) {
             return null;
         }
         String withoutToken = JSON_TOKEN.matcher(message).replaceAll("unrecognized token$1");
-        return XML_CHARACTER.matcher(withoutToken).replaceAll("Unexpected character");
+        String withoutCharacter = XML_CHARACTER.matcher(withoutToken).replaceAll("Unexpected character");
+        return FOUND_VALUE.matcher(withoutCharacter).replaceAll("");
     }
 
     private static Object getPayloadFromTextMessage(TextMessage message, Type payloadType, int typeTag)
@@ -298,6 +303,14 @@ public class MessageMapper {
         if (TypeTags.isXMLTypeTag(typeTag)) {
             BXml xmlPayload = parseXmlPayload(text);
             if (typeTag == TypeTags.XML_TAG) {
+                // Returned as parsed: a conversion would rewrite a mixed sequence. A sequence constrained to one kind
+                // of item, such as xml<xml:Element>, must hold only that kind.
+                XmlNodeType itemKind = constrainedItemKind(payloadType);
+                if (itemKind != null && !holdsOnly(xmlPayload, itemKind)) {
+                    throw new ActiveMQDatabindingException(
+                            String.format("Data binding failed: Cannot bind XML payload to type '%s': it holds "
+                                    + "items of another kind", payloadType));
+                }
                 return xmlPayload;
             }
             // An empty sequence is a valid xml:Text, so it's left to the conversion below.
@@ -318,6 +331,37 @@ public class MessageMapper {
         throw new ActiveMQDatabindingException(
                 String.format("Data binding failed: Cannot bind TextMessage to type '%s'. "
                         + "Expected 'string' or 'xml'", payloadType));
+    }
+
+    // The one kind of item an xml sequence type allows, such as ELEMENT for xml<xml:Element>; null for xml itself or
+    // a type that allows several kinds.
+    private static XmlNodeType constrainedItemKind(Type xmlType) {
+        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_ELEMENT_SEQUENCE)) {
+            return XmlNodeType.ELEMENT;
+        }
+        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_COMMENT_SEQUENCE)) {
+            return XmlNodeType.COMMENT;
+        }
+        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_PI_SEQUENCE)) {
+            return XmlNodeType.PI;
+        }
+        if (TypeUtils.isSameType(xmlType, PredefinedTypes.TYPE_XML_TEXT_SEQUENCE)) {
+            return XmlNodeType.TEXT;
+        }
+        return null;
+    }
+
+    // Whether every item of the XML value is of the given kind. An empty sequence holds none of another kind.
+    private static boolean holdsOnly(BXml xml, XmlNodeType kind) {
+        if (xml.getNodeType() != XmlNodeType.SEQUENCE) {
+            return xml.getNodeType() == kind;
+        }
+        for (int i = 0; i < xml.size(); i++) {
+            if (!holdsOnly(xml.getItem(i), kind)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -379,7 +423,8 @@ public class MessageMapper {
                         key, value.getClass().getSimpleName()));
             }
         }
-        if (typeTag == TypeTags.RECORD_TYPE_TAG) {
+        // A record or a narrower map, such as map<string>, must hold only entries of its types.
+        if (typeTag == TypeTags.RECORD_TYPE_TAG || typeTag == TypeTags.MAP_TAG) {
             return ValueUtils.convert(payload, payloadType);
         }
         return payload;
@@ -414,12 +459,21 @@ public class MessageMapper {
         return ValueUtils.convert(JsonUtils.parse(jsonString), payloadType);
     }
 
-    private static RecordType resolveRecordType(Type describingType) {
-        if (describingType.isReadOnly()) {
-            return (RecordType) TypeUtils.getReferredType(
-                    ((IntersectionType) describingType).getConstituentTypes().get(0));
+    // The record type a typedesc<Message> describes. A named type can be described by a reference to it, and a
+    // read-only target by an intersection whose record constituent may be at any position.
+    private static RecordType resolveRecordType(Type describingType) throws JMSException {
+        Type type = TypeUtils.getReferredType(describingType);
+        if (type instanceof IntersectionType intersection) {
+            for (Type constituent : intersection.getConstituentTypes()) {
+                if (TypeUtils.getReferredType(constituent) instanceof RecordType recordType) {
+                    return recordType;
+                }
+            }
         }
-        return (RecordType) describingType;
+        if (type instanceof RecordType recordType) {
+            return recordType;
+        }
+        throw new JMSException("Unsupported message type: " + describingType);
     }
 
     /** Converts a JMS destination to a Destination record, stashing the native object for reuse by toJmsDestination. */

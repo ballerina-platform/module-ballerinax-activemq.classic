@@ -123,6 +123,33 @@ function testItListenerStartAfterDetach() returns error? {
 @test:Config {
     groups: ["integration", "cleanup"]
 }
+function testItDetachFromAnotherListenerReturnsError() returns error? {
+    check drainQueue("it.cleanup.foreign.detach.queue");
+    Listener ownerListener = check new (brokerUrl, username = username, password = password);
+    Listener otherListener = check new (brokerUrl, username = username, password = password);
+    Service ownedSvc = @ServiceConfig {
+        queueName: "it.cleanup.foreign.detach.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+        }
+    };
+    check ownerListener.attach(ownedSvc, "it-foreign-detach-svc");
+    check ownerListener.'start();
+
+    error? result = otherListener.detach(ownedSvc);
+
+    // The owner still has its service, so it stops cleanly.
+    check ownerListener.gracefulStop();
+    check otherListener.gracefulStop();
+    if result !is error {
+        test:assertFail("detaching a service from a listener it isn't attached to should return an error");
+    }
+    test:assertTrue(result.message().includes("isn't attached to this listener"), result.message());
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
 function testItListenerGracefulStopAfterPartialDetach() returns error? {
     check drainQueue("it.cleanup.detach2.queue");
     check drainQueue("it.cleanup.detach3.queue");

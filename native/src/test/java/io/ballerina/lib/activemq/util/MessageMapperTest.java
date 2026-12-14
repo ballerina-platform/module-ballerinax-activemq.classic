@@ -41,6 +41,17 @@ public class MessageMapperTest {
                 {"failed to parse xml: Unexpected close tag </b>; expected </a>.",
                         "failed to parse xml: Unexpected close tag </b>; expected </a>."},
                 {"{ballerina}ConversionError", "{ballerina}ConversionError"},
+                // A conversion error's details quote each value it found; the field and the expected type are kept.
+                {"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' in record 'Account' "
+                        + "should be of type 'int', found '\"hunter2-secret\"'",
+                        "'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' in record "
+                                + "'Account' should be of type 'int'"},
+                {"{\"message\":\"'map<json>' value cannot be converted to 'Account': \n\t\tfield 'password' in record "
+                        + "'Account' should be of type 'int', found '\"it's-secret\"'\n\t\tfield 'user' in record "
+                        + "'Account' should be of type 'string', found '1'\"}",
+                        "{\"message\":\"'map<json>' value cannot be converted to 'Account': \n\t\tfield 'password' in "
+                                + "record 'Account' should be of type 'int'\n\t\tfield 'user' in record 'Account' "
+                                + "should be of type 'string'\"}"},
         };
     }
 

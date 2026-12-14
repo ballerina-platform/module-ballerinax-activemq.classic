@@ -37,6 +37,7 @@ import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.ActiveMQMessageConsumer;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -82,7 +83,8 @@ public final class Listener {
             ActiveMQConnectionObserver.connectionCreated(connection, ActiveMQObservabilityConstants.TYPE_LISTENER);
             connection.setExceptionListener(new LoggingExceptionListener());
             bListener.addNativeData(NATIVE_CONNECTION, connection);
-            bListener.addNativeData(NATIVE_SERVICE_LIST, new ArrayList<BObject>());
+            // Synchronized: services can be attached, detached and stopped from different strands.
+            bListener.addNativeData(NATIVE_SERVICE_LIST, Collections.synchronizedList(new ArrayList<BObject>()));
         } catch (Exception e) {
             if (connection != null) {
                 try {
@@ -205,6 +207,11 @@ public final class Listener {
             if (Objects.isNull(receiver)) {
                 return createError(ACTIVEMQ_ERROR, "Could not find the native ActiveMQ message receiver");
             }
+            // The receiver belongs to the listener the service is attached to, which may be another one.
+            if (!getBServices(bListener).contains(bService)) {
+                return createError(ACTIVEMQ_ERROR, "Failed to detach a service from the listener: the service "
+                        + "isn't attached to this listener");
+            }
             ((MessageReceiver) receiver).stop();
         } catch (Exception e) {
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
@@ -226,13 +233,15 @@ public final class Listener {
      */
     public static Object start(BObject bListener) {
         Connection connection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = getBServices(bListener);
+        List<BObject> bServices = servicesOf(bListener);
         try {
             connection.start();
             ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_LISTENER);
             for (BObject bService: bServices) {
                 MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
-                receiver.consume();
+                if (receiver != null) {
+                    receiver.consume();
+                }
             }
             bListener.addNativeData(LISTENER_STARTED, Boolean.TRUE);
         } catch (JMSException e) {
@@ -254,11 +263,14 @@ public final class Listener {
      */
     public static Object gracefulStop(BObject bListener) {
         Connection nativeConnection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = getBServices(bListener);
+        List<BObject> bServices = servicesOf(bListener);
         try {
             for (BObject bService: bServices) {
                 MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
-                receiver.stop();
+                // A service detached meanwhile has no receiver.
+                if (receiver != null) {
+                    receiver.stop();
+                }
             }
             nativeConnection.stop();
             nativeConnection.close();
@@ -285,11 +297,13 @@ public final class Listener {
      */
     public static Object immediateStop(BObject bListener) {
         Connection nativeConnection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = getBServices(bListener);
+        List<BObject> bServices = servicesOf(bListener);
         try {
             for (BObject bService: bServices) {
                 MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
-                receiver.stop();
+                if (receiver != null) {
+                    receiver.stop();
+                }
             }
             nativeConnection.stop();
             nativeConnection.close();
@@ -342,6 +356,14 @@ public final class Listener {
                     svcConfig.redeliveryPolicyConfig()));
         }
         return consumer;
+    }
+
+    // A copy of the attached services, so that a detach while the listener starts or stops can't break the loop.
+    private static List<BObject> servicesOf(BObject bListener) {
+        List<BObject> services = getBServices(bListener);
+        synchronized (services) {
+            return new ArrayList<>(services);
+        }
     }
 
     /**

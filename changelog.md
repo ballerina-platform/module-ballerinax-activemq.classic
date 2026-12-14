@@ -55,6 +55,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exclusive option the name already had.
 - Fixed stopping or detaching a service from its own `onMessage` waiting 30 seconds and then returning a
   timeout error: closing the consumer waits for that `onMessage` to return. The close now completes once it does.
+- Fixed a `detach` while the `Listener` started or stopped ending that start or stop early, so that the other
+  services weren't stopped and the connection wasn't closed.
+- Fixed `detach` on a `Listener` the service isn't attached to stopping the service's receiver on its own
+  listener. It now returns an error.
+- Fixed `receive` failing for a message type given through a type alias, or a read-only type whose record isn't
+  its first member.
+- Fixed a `map` payload narrower than `map<classic:Property>`, such as `map<string>`, and a constrained `xml`
+  payload, such as `xml<xml:Element>`, accepting a `MapMessage` entry or an XML item of another type. They now
+  return a data binding error.
+- Fixed data binding errors including the values a record conversion found in the payload, which can be
+  sensitive. The field and its expected type are still named.
+- Fixed `SendOptions.scheduledRepeat` being documented as repeating forever at `-1`: ActiveMQ rejects a negative
+  value, and the send returns an error.
 - Fixed a `Listener` losing messages while stopping. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE`
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and
