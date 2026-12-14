@@ -16,9 +16,8 @@
       "doc": "Consumes messages from an ActiveMQ Classic queue or topic.",
       "type": { "name": "Service" },
       "concrete": false,
-      "multipleListenersAllowed": true,
+      "multipleListenersAllowed": false,
       "annotations": ["$serviceConfig"],
-      "identifier": { "presence": "optional", "form": ["stringLiteral"] },
       "handlers": {
         "backedByConcreteType": false,
         "options": [
@@ -26,20 +25,28 @@
             "id": "$service.onMessage",
             "name": "onMessage",
             "kind": "remote",
-            "doc": "Invoked when a message is delivered from the configured queue or topic. In AUTO_ACKNOWLEDGE and DUPS_OK_ACKNOWLEDGE modes the message is acknowledged when onMessage returns normally; if it returns an error, the message is redelivered according to the redelivery policy, except on a topic in DUPS_OK_ACKNOWLEDGE mode, where ActiveMQ does not redeliver it. In CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED modes, settle the message through the caller.",
+            "doc": "Invoked for each message delivered from the configured queue or topic, one at a time and in order. In AUTO_ACKNOWLEDGE and DUPS_OK_ACKNOWLEDGE modes the message is acknowledged when onMessage returns normally; a topic service in DUPS_OK_ACKNOWLEDGE mode behaves as in AUTO_ACKNOWLEDGE mode. In CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED modes, settle it through the caller; in SESSION_TRANSACTED mode, a message left unsettled is acknowledged by the next commit. If onMessage returns an error or panics, the session's unsettled messages are handed back for redelivery in every acknowledgement mode; a message that was already acknowledged or committed stays settled. Once the redelivery policy is exhausted, the broker's dead-letter policy applies: by default, a persistent message goes to ActiveMQ.DLQ, and a non-persistent message or a non-durable topic subscription's message is discarded.",
             "presence": "required",
             "params": [
               {
                 "id": "$service.onMessage.message",
                 "name": "message",
-                "doc": "The delivered ActiveMQ message. With the plain classic:Message type, the payload of a text or bytes message arrives as byte[] (text is UTF-8 encoded) and a map message as a map, so convert it before use, for example with string:fromBytes. To bind the payload directly, declare a narrowed record such as record {|*classic:Message; string payload;|}: a text message binds to string or xml, a bytes message to byte[] or a JSON-compatible type, and a map message to a map or a record of simple values.",
+                "doc": "The delivered ActiveMQ message. With the plain classic:Message type, the payload of a text or bytes message arrives as byte[] (text is UTF-8 encoded) and a map message as a map, so convert it before use, for example with string:fromBytes. To bind the payload directly, declare a narrowed record such as record {|*classic:Message; string payload;|}: a text message binds to string or xml, a map message to a map or a record of simple values, and a bytes message to byte[] or, parsed as JSON, to json or another type that isn't a string, xml, map or record. A record payload binds only from a map message, so receive JSON sent as text as a string.",
                 "type": { "name": "Message" },
-                "presence": "required"
+                "presence": "required",
+                "dataBinding": {
+                  "typedescs": [
+                    {
+                      "constraint": { "name": "anydata", "builtin": true },
+                      "shapes": [{ "form": "included", "envelope": { "name": "Message" }, "bindableFields": ["payload"] }]
+                    }
+                  ]
+                }
               },
               {
                 "id": "$service.onMessage.caller",
                 "name": "caller",
-                "doc": "Caller used to settle the message. acknowledge applies in CLIENT_ACKNOWLEDGE mode and also confirms every earlier message delivered by the session. commit and rollback apply in SESSION_TRANSACTED mode; after rollback the message is redelivered and becomes eligible for dead-lettering according to the redelivery policy and the broker's dead-letter policy. By default, a persistent message goes to ActiveMQ.DLQ and a non-persistent message is discarded.",
+                "doc": "Caller used to settle the message. acknowledge applies in CLIENT_ACKNOWLEDGE mode, where it also confirms every earlier message delivered by the session, and in SESSION_TRANSACTED mode inside a transaction block, where it joins the session to the block so that nothing is settled until the block commits. commit and rollback apply in SESSION_TRANSACTED mode outside a transaction block; after rollback the message is redelivered, and once the redelivery policy is exhausted the broker's dead-letter policy applies. By default, a persistent message goes to ActiveMQ.DLQ, and a non-persistent message or a non-durable topic subscription's message is discarded.",
                 "type": { "name": "Caller" },
                 "presence": "optional"
               }
@@ -53,7 +60,7 @@
             "id": "$service.onError",
             "name": "onError",
             "kind": "remote",
-            "doc": "Invoked when a message's payload cannot be bound to the declared type, or when onMessage returns an error. A binding failure is redelivered in every acknowledgement mode, except on a topic in DUPS_OK_ACKNOWLEDGE mode, and becomes eligible for dead-lettering according to the redelivery policy and the broker's dead-letter policy; by default, a persistent message goes to ActiveMQ.DLQ and a non-persistent message is discarded. An error returned from onMessage is redelivered the same way in AUTO_ACKNOWLEDGE mode, and in DUPS_OK_ACKNOWLEDGE mode on a queue; in CLIENT_ACKNOWLEDGE and SESSION_TRANSACTED modes it is only reported here. A panic in onMessage is not passed to onError.",
+            "doc": "Invoked asynchronously when a message's payload cannot be bound to the declared type, or when onMessage returns an error, on every delivery attempt. In both cases the message is handed back for redelivery in every acknowledgement mode, as described for onMessage. A panic in onMessage is not passed to onError; it is printed to standard error. Without onError, the error is printed to standard error. If onError panics, consumption for that service stops.",
             "presence": "optional",
             "params": [
               {
@@ -70,7 +77,18 @@
             }
           }
         ]
-      }
+      },
+      "rules": [
+        {
+          "id": "$destinationSource",
+          "rule": "structure.exactlyOne",
+          "message": "An ActiveMQ Classic service needs its destination from exactly one source: @classic:ServiceConfig { queueName } for a queue or @classic:ServiceConfig { topicName } for a topic.",
+          "subjects": [
+            { "kind": "annotationField", "annotation": "$serviceConfig", "path": ["queueName"], "role": "queue" },
+            { "kind": "annotationField", "annotation": "$serviceConfig", "path": ["topicName"], "role": "topic" }
+          ]
+        }
+      ]
     }
   ],
   "annotations": [
