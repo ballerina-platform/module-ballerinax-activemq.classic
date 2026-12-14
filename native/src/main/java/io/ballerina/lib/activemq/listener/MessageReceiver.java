@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
 import jakarta.jms.IllegalStateException;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
@@ -119,6 +120,9 @@ public class MessageReceiver implements MessageListener {
                 this.session.close();
             } catch (JMSException e) {
                 this.messageDispatcher.onError(e);
+            } finally {
+                // Stopping hands back what the session hadn't settled, even if a close failed.
+                ActiveMQSettlementUtil.releaseUnsettled(this.session);
             }
         }, "activemq-listener-closer");
         closer.start();

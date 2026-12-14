@@ -45,6 +45,14 @@
         <Bug pattern="EI_EXPOSE_REP2"/>
     </Match>
 
+    <!-- SettledMessage is immutable: its only non-String field, the ActiveMQSpanLink, holds Map.copyOf copies. -->
+    <Match>
+        <Class name="io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil$SettledMessage"/>
+        <Or>
+            <Bug pattern="EI_EXPOSE_REP"/>
+            <Bug pattern="EI_EXPOSE_REP2"/>
+        </Or>
+    </Match>
     <!-- ConnectionConfig intentionally exposes its record values. -->
     <Match>
         <Class name="io.ballerina.lib.activemq.util.ConnectionConfig"/>

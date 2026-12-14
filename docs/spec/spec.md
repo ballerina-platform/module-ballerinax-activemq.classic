@@ -58,8 +58,8 @@ This version is built on:
 
 | Component | Version |
 |---|---|
-| Ballerina distribution | 2201.12.10 |
-| Java | 21 |
+| Ballerina distribution | 2201.14.2 |
+| Java | 25 |
 | ActiveMQ client (`activemq-client`) | 6.1.8 |
 | Jakarta Messaging API (`jakarta.jms-api`) | 3.1.0 |
 
@@ -288,7 +288,7 @@ public type Property boolean|int|byte|float|string|byte[];
 
 On send, `boolean`, `int`, `byte`, `float` and `string` properties are applied to the message. A `byte[]` value is dropped with a logged warning, because JMS message properties don't support byte arrays.
 
-On receive, all JMS property values are mapped to the matching Ballerina type. Values of any other type are converted to `string` with a logged warning.
+On receive, all JMS property values are mapped to the matching Ballerina type, except `traceparent`, `tracestate` and `baggage`. These carry the trace context and are omitted regardless of who wrote them, so that a received message that is sent on doesn't carry a stale trace context. Values of any other type are converted to `string` with a logged warning.
 
 Properties can be used in [message selectors](#6-message-consumer).
 

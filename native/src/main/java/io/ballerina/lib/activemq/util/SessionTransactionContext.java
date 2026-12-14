@@ -18,12 +18,18 @@
 
 package io.ballerina.lib.activemq.util;
 
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
+import io.ballerina.lib.activemq.observability.ActiveMQTransactionTrace;
+import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.transactions.TransactionResourceManager;
+import jakarta.jms.Destination;
 import jakarta.jms.JMSException;
+import jakarta.jms.Message;
 import jakarta.jms.Session;
 
 import java.io.PrintStream;
+import java.util.List;
 import java.util.function.Supplier;
 
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
@@ -42,6 +48,7 @@ public final class SessionTransactionContext {
     private final Object sessionLock;
     private final String resourceName;
     private final boolean receives;
+    private final ActiveMQTransactionTrace trace;
     // The transaction using the session, or null. Guarded by this.
     private String activeTransactionId;
     // Whether the transaction using the session must roll back. Guarded by this.
@@ -60,22 +67,27 @@ public final class SessionTransactionContext {
      * @param sessionLock  the lock that guards the session
      * @param resourceName the name used in error messages, e.g. {@code "producer"}
      * @param receives     whether the session receives messages
+     * @param type         the session's observability type: {@code client} or {@code listener}
      */
-    public SessionTransactionContext(Session session, Object sessionLock, String resourceName, boolean receives) {
+    public SessionTransactionContext(Session session, Object sessionLock, String resourceName, boolean receives,
+                                     String type) {
         this.session = session;
         this.sessionLock = sessionLock;
         this.resourceName = resourceName;
         this.receives = receives;
+        this.trace = new ActiveMQTransactionTrace(type, receives);
     }
 
     /**
      * Joins the caller's transaction. Must be called on the calling strand.
      *
+     * @param environment the environment of the call that uses the session in the transaction
      * @return an error if the session is in use elsewhere, or null
      */
-    public synchronized BError joinCurrentTransaction() {
+    public synchronized BError joinCurrentTransaction(Environment environment) {
         String transactionId = TransactionBlock.currentTransactionId();
         if (transactionId.equals(activeTransactionId)) {
+            trace.record(environment, List.of());
             return null;
         }
         if (activeTransactionId != null) {
@@ -89,7 +101,24 @@ public final class SessionTransactionContext {
         }
         TransactionBlock.joinCurrent(this);
         activeTransactionId = transactionId;
+        trace.record(environment, List.of());
         return null;
+    }
+
+    /**
+     * Records a send in the transaction, which publishes its message when it commits.
+     *
+     * @param environment the environment of the send
+     * @param destination the destination of the send
+     * @param message     the sent message
+     */
+    public void recordSend(Environment environment, Destination destination, Message message) {
+        trace.recordSend(environment, destination, message);
+    }
+
+    // Traces the end of the session's part in its transaction block.
+    void finishTrace(boolean commitRequested, ActiveMQTransactionTrace.Outcome outcome, BError failure) {
+        trace.finish(session, commitRequested, outcome, failure);
     }
 
     /**
@@ -148,18 +177,20 @@ public final class SessionTransactionContext {
     /**
      * Rolls back the session. If a transaction is using it, that transaction can then only roll back.
      *
+     * @return true if the session was rolled back now, false if the transaction will roll it back
      * @throws JMSException if the rollback fails
      */
-    public void rollbackUnsettled() throws JMSException {
+    public boolean rollbackUnsettled() throws JMSException {
         synchronized (this) {
             if (activeTransactionId != null) {
                 rollbackOnly = true;
-                return;
+                return false;
             }
             outsideCalls++;
         }
         try {
             rollbackSession();
+            return true;
         } finally {
             endOutsideCall();
         }
@@ -171,7 +202,8 @@ public final class SessionTransactionContext {
      * A session that only sends can't become rollback-only, and doesn't take this lock: a send holds the session
      * lock while it joins a transaction, so the opposite order could deadlock.
      *
-     * @throws JMSException if the commit fails, or if the session can only roll back, in which case it's rolled back
+     * @throws JMSException if the commit fails; a {@link RolledBackInsteadException} if the session can only roll
+     *                      back, in which case it's rolled back
      */
     void commitInBlock() throws JMSException {
         if (!receives) {
@@ -180,10 +212,37 @@ public final class SessionTransactionContext {
         }
         synchronized (this) {
             if (rollbackOnly) {
-                rollbackSession();
-                throw new JMSException("onMessage failed while the transaction was using its session");
+                JMSException rollbackFailure = null;
+                try {
+                    rollbackSession();
+                } catch (JMSException e) {
+                    rollbackFailure = e;
+                }
+                throw new RolledBackInsteadException(rollbackFailure);
             }
             commitSession();
+        }
+    }
+
+    /**
+     * Thrown by {@link #commitInBlock()} when the session could only roll back, so that the block fails while its
+     * messages are reported as rolled back (or as a failed rollback), not as a failed commit.
+     */
+    static final class RolledBackInsteadException extends JMSException {
+        private static final long serialVersionUID = 1L;
+        private final boolean rollbackFailed;
+
+        RolledBackInsteadException(JMSException rollbackFailure) {
+            super("onMessage failed while the transaction was using its session"
+                    + (rollbackFailure == null ? "" : ", and rolling it back failed: " + rollbackFailure.getMessage()));
+            this.rollbackFailed = rollbackFailure != null;
+            if (rollbackFailure != null) {
+                setLinkedException(rollbackFailure);
+            }
+        }
+
+        boolean rollbackFailed() {
+            return rollbackFailed;
         }
     }
 
@@ -226,6 +285,8 @@ public final class SessionTransactionContext {
         activeTransactionId = null;
         rollbackOnly = false;
         if (failedAfterSettling) {
+            // finishTrace settled what the block received; what the session received since is handed back here.
+            ActiveMQSettlementUtil.settleSessionRollback(session);
             try {
                 rollbackSession();
             } catch (JMSException e) {

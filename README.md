@@ -17,8 +17,8 @@ a broker to sending your first message.
 
 | Requirement | Version | Notes |
 |---|---|---|
-| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.12.10 or later | `bal` CLI must be on `PATH` |
-| Java (JDK) | 21 | Set `JAVA_HOME` |
+| [Ballerina Swan Lake](https://ballerina.io/downloads/) | 2201.14.2 or later | `bal` CLI must be on `PATH` |
+| Java (JDK) | 25 | Set `JAVA_HOME` |
 | [Docker](https://docs.docker.com/get-docker/) | any recent version | Only needed for the local broker |
 
 ### 1. Start an ActiveMQ broker
@@ -306,6 +306,59 @@ Here, the broker prefetches up to 100 messages for this consumer, and a message 
 back is redelivered up to 3 times, waiting 2 seconds before the first retry. Both configurations
 are also accepted by `MessageProducer` and `Listener`.
 
+### 11. Observability
+
+The connector reports traces and metrics in the form of the Ballerina standard for event
+integrations. Enable observability in `Ballerina.toml`:
+
+```toml
+[build-options]
+observabilityIncluded = true
+```
+
+Then turn on tracing and metrics in `Config.toml`, and import the providers you report to (for
+example, `import ballerinax/jaeger as _;` and `import ballerinax/prometheus as _;`):
+
+```toml
+[ballerina.observe]
+tracingEnabled = true
+tracingProvider = "jaeger"
+metricsEnabled = true
+metricsReporter = "prometheus"
+```
+
+**Traces**
+
+- Every producer, consumer and `Caller` call has a span, and so does each `onMessage` and
+  `onError` run. Spans carry the standard tags, such as `event.stage`, `event.outcome`,
+  `destination.name` and `server.address`.
+- `send` writes the trace context into the `traceparent`, `tracestate` and `baggage` message properties.
+  The handler span of a `Listener` service that receives the message becomes its child.
+- A `transaction` block that sends or settles messages gets a `Transaction:commit` or
+  `Transaction:rollback` span, with `event.stage` `published` for a session that only sends and
+  `settled` for one that receives.
+- A `receive` span, and a producer's `Transaction:commit` span, link to the `send` spans of their
+  messages. An `acknowledge`, `commit` or `rollback` links to the span that received each message
+  it settles, which links on to the `send`. Its span has the settlement's `event.outcome`, and
+  `event.batch_size` when it settles several messages; `event_total` counts each message's outcome.
+
+**Metrics**
+
+| Metric | What it reports |
+|---|---|
+| `event_total` | Messages that were published, received or settled, by `event.stage` and `event.outcome` |
+| `event_bytes_transferred_total` | Payload bytes sent and received |
+| `event_inprogress` | Messages handed to the application and not yet settled (`inprogress.kind="inflight"`), and messages a `MessageConsumer` has prefetched but `receive` hasn't returned yet (`inprogress.kind="buffered"`) |
+| `event_links_active` | Connections to the broker that are up (`link.kind="connection"`) |
+| `event_databinding_duration_seconds` | Time to bind a payload to the type a `Listener` service's `onMessage` asks for |
+| `event_internal_operation_duration_seconds` | Time a `failover:` connection takes to reconnect |
+
+Message IDs and other per-message values are never metric labels. Metrics are tagged with the
+destination name without its options (such as `?consumer.exclusive=true`), and temporary queues and
+topics are tagged `temporary_queue` and `temporary_topic`. Other names aren't shortened any further,
+so each distinct name becomes its own metric series: use stable destination names, not ones made per
+request.
+
 ### Broker containers (for local development)
 
 | Container | Port | Purpose |
@@ -329,7 +382,7 @@ docker compose -f ballerina/tests/resources/docker-compose.yaml down
 ### Prerequisites
 
 - Docker must be running.
-- Java 21.
+- Java 25.
 
 ### Start the broker and run tests
 
@@ -395,7 +448,7 @@ for local development.
 
 ### Setting up the prerequisites
 
-1. Download and install Java SE Development Kit (JDK) version 21. You can download it from either of the following sources:
+1. Download and install Java SE Development Kit (JDK) version 25. You can download it from either of the following sources:
 
     * [Oracle JDK](https://www.oracle.com/java/technologies/downloads/)
     * [OpenJDK](https://adoptium.net/)
