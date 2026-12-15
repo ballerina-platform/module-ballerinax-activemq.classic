@@ -212,13 +212,14 @@ public final class Actions {
 
     private static Object acknowledgeMessage(Environment environment, BObject bConsumer,
                                              BMap<BString, Object> message) {
+        Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
+        if (!(nativeMessage instanceof Message jmsMsg)) {
+            // A record no consumer received has nothing to settle, inside a transaction block or not.
+            return null;
+        }
         // Must run on the calling strand.
         if (TransactionResourceManager.getInstance().isInTransaction()) {
             return joinTransaction(environment, bConsumer, message);
-        }
-        Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
-        if (!(nativeMessage instanceof Message jmsMsg)) {
-            return null;
         }
         if (isPulled(message)) {
             return acknowledgePulled(environment, message);
@@ -339,8 +340,7 @@ public final class Actions {
                     + "transacted. Create the consumer with `ackMode: SESSION_TRANSACTED` to acknowledge in a "
                     + "transaction.");
         }
-        if (message.getNativeData(MessageMapper.NATIVE_MESSAGE) != null
-                && message.getNativeData(NATIVE_STATE) != state) {
+        if (message.getNativeData(NATIVE_STATE) != state) {
             return createError(ACTIVEMQ_ERROR, "Cannot acknowledge a message that was received by another consumer. "
                     + "Acknowledge it with the consumer that received it.");
         }

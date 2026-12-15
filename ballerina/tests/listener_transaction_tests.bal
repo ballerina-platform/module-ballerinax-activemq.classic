@@ -546,6 +546,50 @@ function testListenerAcknowledgeOfAnotherConsumersMessageReturnsError() returns 
     test:assertEquals(check receiveTexts(otherQueue), ["foreign"], "the other message should stay unacknowledged");
 }
 
+isolated string lstUnreceivedRecordResult = "";
+
+@test:Config {
+    groups: ["transaction", "listener-transaction"]
+}
+function testListenerAcknowledgeOfUnreceivedRecordInBlockDoesNothing() returns error? {
+    string queueName = "tx.listener.unreceived.queue";
+    check drainQueue(queueName);
+    Service svc = @ServiceConfig {
+        queueName: "tx.listener.unreceived.queue",
+        sessionAckMode: SESSION_TRANSACTED
+    } service object {
+        remote function onMessage(Message message, Caller caller) returns error? {
+            // A record no consumer received, so it must not bring the session into the block, even with the
+            // received message's ID.
+            TextMessage built = {payload: "built", messageId: message.messageId ?: "none"};
+            Error? result = ();
+            transaction {
+                result = caller->acknowledge(built);
+                check commit;
+            }
+            // The received message is left unsettled, in the session's open JMS transaction.
+            lock {
+                lstUnreceivedRecordResult = result is Error ? result.message() : "no error";
+            }
+        }
+    };
+    Listener txListener = check startService(svc);
+
+    check sendToQueue(BROKER_URL, queueName, "left-unsettled");
+    check stopWhen(txListener, isolated function () returns boolean {
+        lock {
+            return lstUnreceivedRecordResult != "";
+        }
+    });
+
+    lock {
+        test:assertEquals(lstUnreceivedRecordResult, "no error",
+                "acknowledging a record no consumer received should do nothing");
+    }
+    test:assertEquals(check receiveTexts(queueName), ["left-unsettled"],
+            "the block's commit must not acknowledge the message the service left unsettled");
+}
+
 isolated int lstPanicDeliveries = 0;
 
 @test:Config {
