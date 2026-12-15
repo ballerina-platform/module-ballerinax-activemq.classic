@@ -206,8 +206,17 @@ tasks.register('stopActiveMQBroker') {
     }
 }
 
+// A developer's own tests/Config.toml (see README.md) is kept: the build copies its test configuration there only
+// when the file doesn't exist or is an earlier copy, which it recognises by the configuration's first line.
+def testConfig = file('tests/Config.toml')
+def isCopiedTestConfig = {
+    testConfig.exists() && testConfig.readLines().find()?.trim() ==
+            file('tests/resources/config-test.toml').readLines().find()?.trim()
+}
+
 tasks.register('copyTestConfig', Copy) {
     description = 'Copies the test configuration to tests/Config.toml, from which bal test reads the configurable values.'
+    onlyIf('tests/Config.toml is missing or an earlier copy') { !testConfig.exists() || isCopiedTestConfig() }
     from("${project.projectDir}/tests/resources") {
         include 'config-test.toml'
         rename 'config-test.toml', 'Config.toml'
@@ -236,5 +245,9 @@ publish.dependsOn build
 publishToMavenLocal.dependsOn build
 
 clean {
-    delete 'tests/Config.toml'
+    doLast {
+        if (isCopiedTestConfig()) {
+            testConfig.delete()
+        }
+    }
 }
