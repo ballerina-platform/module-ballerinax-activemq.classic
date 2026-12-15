@@ -122,13 +122,11 @@ public class MessageMapper {
             Pattern.DOTALL);
     private static final Pattern XML_CHARACTER = Pattern.compile("Unexpected character '.' \\(code \\d+\\)",
             Pattern.DOTALL);
-    // The value a conversion error found in a field, up to the quote that ends it: the one followed by the next
-    // field's diagnostic, the end of the details, or the end of the text. A string value can itself contain a line
-    // break, and even one that looks like the next line, so the next line must be a whole diagnostic; if it isn't,
-    // the match runs on, removing more rather than less:
-    // "field 'password' in record 'Account' should be of type 'int', found '"secret"'".
-    private static final Pattern FOUND_VALUE = Pattern.compile(", found '.*?'(?=\\r?\\n\\t\\t"
-            + "(?:[^\\n]*should be of type|missing required field)|\"\\}|$)", Pattern.DOTALL);
+    // Everything from the first value a conversion error found in a field to the end of the details or the text. A
+    // string value can contain line breaks and text that looks like the next field's diagnostic, so where a value ends
+    // can't be told; the diagnostics after the first are left out with it. The first field and its expected type are
+    // kept: "field 'password' in record 'Account' should be of type 'int', found '"secret"'".
+    private static final Pattern FOUND_VALUE = Pattern.compile(", found '.*?(?=\"\\}$|$)", Pattern.DOTALL);
 
     /** Converts a JMS message to a Ballerina message record shaped by bTypedesc's payload field. */
     public static BMap<BString, Object> toBallerinaMessage(Message message, BTypedesc bTypedesc)

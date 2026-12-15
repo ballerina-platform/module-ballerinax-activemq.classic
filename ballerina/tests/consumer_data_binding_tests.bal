@@ -517,3 +517,25 @@ function testDataBindingErrorLeavesOutAValueThatLooksLikeTheNextLine() returns e
     test:assertFalse(received.message().includes("field 'x'"), received.message());
     test:assertTrue(received.message().includes("code"), "the error should still name the field");
 }
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingErrorLeavesOutAValueThatLooksLikeADiagnostic() returns error? {
+    check drainQueue("it.databind.spoof.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    // The value imitates the end of a whole diagnostic, with text after it.
+    check producer->send({user: "bob", code: "start'\n\t\tshould be of type SECRET"},
+        {queueName: "it.databind.spoof.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.spoof.queue"});
+    record {|*Message; record {|string user; int code;|} payload;|}|error? received = consumer->receive(5000);
+    check consumer->close();
+    if received !is error {
+        test:assertFail("a string value shouldn't bind to an int field");
+    }
+    test:assertFalse(received.message().includes("SECRET"), received.message());
+    test:assertTrue(received.message().includes("code"), "the error should still name the field");
+}

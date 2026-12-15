@@ -41,7 +41,8 @@ public class MessageMapperTest {
                 {"failed to parse xml: Unexpected close tag </b>; expected </a>.",
                         "failed to parse xml: Unexpected close tag </b>; expected </a>."},
                 {"{ballerina}ConversionError", "{ballerina}ConversionError"},
-                // A conversion error's details quote each value it found; the field and the expected type are kept.
+                // A conversion error's details quote each value it found. Everything from the first value on is left
+                // out, since a value can look like the diagnostics after it; the first field and its type are kept.
                 {"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' in record 'Account' "
                         + "should be of type 'int', found '\"hunter2-secret\"'",
                         "'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' in record "
@@ -50,18 +51,20 @@ public class MessageMapperTest {
                         + "'Account' should be of type 'int', found '\"it's-secret\"'\n\t\tfield 'user' in record "
                         + "'Account' should be of type 'string', found '1'\"}",
                         "{\"message\":\"'map<json>' value cannot be converted to 'Account': \n\t\tfield 'password' in "
-                                + "record 'Account' should be of type 'int'\n\t\tfield 'user' in record 'Account' "
-                                + "should be of type 'string'\"}"},
+                                + "record 'Account' should be of type 'int'\"}"},
                 // A string value can contain a line break, which the details keep.
                 {"{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' in "
                         + "record 'Account' should be of type 'int', found '\"line1-secret\nline2-...'\n\t\tfield "
                         + "'user' in record 'Account' should be of type 'string', found '1'\"}",
                         "{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' "
-                                + "in record 'Account' should be of type 'int'\n\t\tfield 'user' in record 'Account' "
-                                + "should be of type 'string'\"}"},
-                // A value that looks like the start of the next field's line, as Ballerina 2201.14 renders it.
+                                + "in record 'Account' should be of type 'int'\"}"},
+                // Values that look like the next field's diagnostic, as Ballerina 2201.14 renders them.
                 {"{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'code' in record "
                         + "'Account' should be of type 'int', found '\"start'\n\t\tfield 'x' ...'\"}",
+                        "{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'code' in "
+                                + "record 'Account' should be of type 'int'\"}"},
+                {"{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'code' in record "
+                        + "'Account' should be of type 'int', found '\"start'\n\t\tshould be of type SECRET...'\"}",
                         "{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'code' in "
                                 + "record 'Account' should be of type 'int'\"}"},
                 {"{\"message\":\"'map<anydata>' value cannot be converted to 'map<int>': \n\t\tmap field 'password' "

@@ -68,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   payload, such as `xml<xml:Element>`, accepting a `MapMessage` entry or an XML item of another type. They now
   return a data binding error.
 - Fixed data binding errors including the values a record conversion found in the payload, which can be
-  sensitive. The field and its expected type are still named.
+  sensitive. The first field that failed and its expected type are still named.
 - Fixed `SendOptions.scheduledRepeat` being documented as repeating forever at `-1`: ActiveMQ rejects a negative
   value, and the send returns an error. A value outside the `int` range, which wrapped to another value, now
   returns an error too.
