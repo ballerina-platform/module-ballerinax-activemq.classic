@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `ConnectionConfiguration.properties` overriding dedicated fields such as `clientID`. Dedicated
   fields now take precedence. Because `optimizeAcknowledgements` and `setAlwaysSessionAsync` have
   defaults, the `optimizeAcknowledge` and `alwaysSessionAsync` entries are always ignored.
+- Fixed a `brokerURL` (or `BrokerURL`) or `java.naming.provider.url` entry in
+  `ConnectionConfiguration.properties` replacing the `url` parameter. These entries are now ignored with a
+  warning.
+- Fixed `exclusive: true` dropping the options a queue or topic name already had, such as
+  `orders?consumer.prefetchSize=1`. The exclusive option is now added to the existing ones, replacing an
+  exclusive option the name already had.
 - Fixed a `Listener` losing messages while stopping. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE`
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and

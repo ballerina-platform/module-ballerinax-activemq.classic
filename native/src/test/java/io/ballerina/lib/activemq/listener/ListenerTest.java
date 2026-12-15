@@ -21,11 +21,13 @@ package io.ballerina.lib.activemq.listener;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
+import org.apache.activemq.command.ActiveMQQueue;
 import org.testng.annotations.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.testng.Assert.assertEquals;
@@ -54,6 +56,43 @@ public class ListenerTest {
         assertSame(result, registrationFailure);
         assertFalse(published.get());
         assertEquals(closeOrder, List.of("consumer", "session"));
+    }
+
+    @Test
+    public void destinationOptionStartsTheQueryString() {
+        assertEquals(Listener.withDestinationOption("orders", "consumer.exclusive=true"),
+                "orders?consumer.exclusive=true");
+    }
+
+    @Test
+    public void destinationOptionKeepsExistingOptions() {
+        String name = Listener.withDestinationOption("orders?consumer.prefetchSize=1", "consumer.exclusive=true");
+
+        assertEquals(name, "orders?consumer.prefetchSize=1&consumer.exclusive=true");
+        // ActiveMQ reads only the options after the last '?', so a second '?' would drop the existing ones.
+        assertEquals(new ActiveMQQueue(name).getOptions(),
+                Map.of("consumer.prefetchSize", "1", "consumer.exclusive", "true"));
+    }
+
+    @Test
+    public void destinationOptionReplacesAnExistingExclusiveOption() {
+        String name = Listener.withDestinationOption("orders?consumer.exclusive=false&consumer.prefetchSize=1",
+                "consumer.exclusive=true");
+
+        assertEquals(name, "orders?consumer.prefetchSize=1&consumer.exclusive=true");
+        assertEquals(new ActiveMQQueue(name).getOptions(),
+                Map.of("consumer.prefetchSize", "1", "consumer.exclusive", "true"));
+    }
+
+    @Test
+    public void destinationOptionReplacesAnOptionForTheSameSetter() {
+        // ActiveMQ sets consumer.Exclusive through setExclusive too.
+        assertEquals(Listener.withDestinationOption("orders?consumer.Exclusive=false&consumer.dispatchAsync=true",
+                "consumer.exclusive=true"), "orders?consumer.dispatchAsync=true&consumer.exclusive=true");
+        // A different prefix or property is a different option.
+        assertEquals(Listener.withDestinationOption("orders?Consumer.exclusive=false&consumer.exclusives=1",
+                "consumer.exclusive=true"),
+                "orders?Consumer.exclusive=false&consumer.exclusives=1&consumer.exclusive=true");
     }
 
     private static <T> T closeTrackingProxy(Class<T> type, String name, List<String> closeOrder) {
