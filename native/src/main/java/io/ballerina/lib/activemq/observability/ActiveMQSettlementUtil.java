@@ -121,6 +121,10 @@ public final class ActiveMQSettlementUtil {
             return deliveries.contains(DeliveryKey.of(message));
         }
 
+        int size() {
+            return deliveries.size();
+        }
+
         boolean isEmpty() {
             return deliveries.isEmpty();
         }
@@ -675,7 +679,10 @@ public final class ActiveMQSettlementUtil {
             // empty.
             boolean droppedSince = drops > scope.drops() && !scope.isEmpty();
             boolean complete = scope.drops() <= dropsSettled && !droppedSince;
-            dropsSettled = Math.max(dropsSettled, droppedSince ? drops : scope.drops());
+            // Drops are oldest first, so this batch covers at most as many of them as it captured; a later drop of a
+            // newer delivery is left for the next settlement.
+            long capturedDrops = droppedSince ? Math.min(drops - scope.drops(), scope.size()) : 0;
+            dropsSettled = Math.max(dropsSettled, scope.drops() + capturedDrops);
             adjustInflight(-taken.size());
             return new Taken(taken, complete);
         }

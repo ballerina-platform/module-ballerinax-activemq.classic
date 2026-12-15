@@ -494,3 +494,26 @@ function testDataBindingXmlUnionConstraintChecksItsItems() returns error? {
     }
     test:assertTrue(instruction.message().startsWith("Data binding failed: "), instruction.message());
 }
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingErrorLeavesOutAValueThatLooksLikeTheNextLine() returns error? {
+    check drainQueue("it.databind.lookalike.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    // The value ends with what looks like the start of the next field's diagnostic.
+    check producer->send({user: "bob", code: "start'\n\t\tfield 'x' leaked-rest"},
+        {queueName: "it.databind.lookalike.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.lookalike.queue"});
+    record {|*Message; record {|string user; int code;|} payload;|}|error? received = consumer->receive(5000);
+    check consumer->close();
+    if received !is error {
+        test:assertFail("a string value shouldn't bind to an int field");
+    }
+    test:assertFalse(received.message().includes("start"), received.message());
+    test:assertFalse(received.message().includes("field 'x'"), received.message());
+    test:assertTrue(received.message().includes("code"), "the error should still name the field");
+}

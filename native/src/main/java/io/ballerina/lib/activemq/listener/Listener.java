@@ -307,6 +307,13 @@ public final class Listener {
                     closingLater.add(receiver);
                 }
             }
+            // A service that detached itself earlier in this delivery is no longer in the list, but its close still
+            // waits for the delivery, so the connection must stay open until then too.
+            MessageReceiver delivering = MessageReceiver.currentDelivery();
+            if (delivering != null && delivering.usesConnection(nativeConnection)
+                    && !closingLater.contains(delivering) && delivering.stop()) {
+                closingLater.add(delivering);
+            }
             if (!closingLater.isEmpty()) {
                 closesNow = false;
                 closeAfter(closingLater, nativeConnection, action);

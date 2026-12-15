@@ -59,6 +59,11 @@ public class MessageMapperTest {
                         "{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'password' "
                                 + "in record 'Account' should be of type 'int'\n\t\tfield 'user' in record 'Account' "
                                 + "should be of type 'string'\"}"},
+                // A value that looks like the start of the next field's line, as Ballerina 2201.14 renders it.
+                {"{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'code' in record "
+                        + "'Account' should be of type 'int', found '\"start'\n\t\tfield 'x' ...'\"}",
+                        "{\"message\":\"'map<anydata>' value cannot be converted to 'Account': \n\t\tfield 'code' in "
+                                + "record 'Account' should be of type 'int'\"}"},
                 {"{\"message\":\"'map<anydata>' value cannot be converted to 'map<int>': \n\t\tmap field 'password' "
                         + "should be of type 'int', found '\"line1-secret\nline2-...'\"}",
                         "{\"message\":\"'map<anydata>' value cannot be converted to 'map<int>': \n\t\tmap field "

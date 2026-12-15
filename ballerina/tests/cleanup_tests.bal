@@ -291,3 +291,56 @@ function testItGracefulStopFromOnMessageReturnsPromptly() returns error? {
     test:assertEquals(result, "ok", "gracefulStop from onMessage should succeed");
     test:assertTrue(seconds < 5d, string `gracefulStop from onMessage took ${seconds} s`);
 }
+
+// The acknowledge's result after a stop from onMessage; "" until it returns.
+isolated string selfStopAckResult = "";
+
+isolated function recordSelfStopAck(error? result) {
+    lock {
+        selfStopAckResult = result is error ? result.message() : "ok";
+    }
+}
+
+isolated function selfStopAckOutcome() returns string {
+    lock {
+        return selfStopAckResult;
+    }
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"],
+    dependsOn: [testItGracefulStopFromOnMessageReturnsPromptly]
+}
+function testItAcknowledgeAfterDetachAndStopFromOnMessageSucceeds() returns error? {
+    string queueName = "it.cleanup.selfstop.ack.queue";
+    check drainQueue(queueName);
+    lock {
+        selfStopAckResult = "";
+    }
+    final Listener selfStopAckListener = check new (brokerUrl, username = username, password = password);
+    Service svc = @ServiceConfig {
+        queueName: "it.cleanup.selfstop.ack.queue",
+        sessionAckMode: CLIENT_ACKNOWLEDGE
+    } service object {
+        remote function onMessage(Message message, Caller caller) returns error? {
+            // The detach takes the service out of the listener's list before the stop.
+            error? detached = selfStopAckListener.detach(self);
+            error? stopped = selfStopAckListener.gracefulStop();
+            if detached is error || stopped is error {
+                recordSelfStopAck(detached is error ? detached : stopped);
+                return;
+            }
+            error? acknowledged = caller->acknowledge(message);
+            recordSelfStopAck(acknowledged);
+        }
+    };
+    check selfStopAckListener.attach(svc, "it-self-stop-ack-svc");
+    check selfStopAckListener.'start();
+    check sendToQueue(BROKER_URL, queueName, "acknowledge after the stop");
+
+    _ = waitUntil(isolated function () returns boolean => selfStopAckOutcome() != "", 45);
+    test:assertEquals(selfStopAckOutcome(), "ok", "the acknowledge after detach and gracefulStop should succeed");
+    // Wait for the background close, then check the acknowledged message isn't redelivered.
+    runtime:sleep(2);
+    test:assertEquals(check receiveTexts(queueName), [], "the acknowledged message shouldn't come back");
+}
