@@ -276,6 +276,7 @@ isolated function testExclusiveTopicService() returns error? {
         exclusive: true
     } service object {
         remote function onMessage(Message message) returns error? {
+            _ = message;
             lock {
                 exclusiveTopicServiceReceivedMsgCount += 1;
             }
@@ -303,6 +304,7 @@ isolated function testCallerCommitInNonTransactedService() returns error? {
         queueName: "service-notx-commit-queue"
     } service object {
         remote function onMessage(Message message, Caller caller) returns error? {
+            _ = message;
             Error? committed = caller->'commit();
             lock {
                 nonTransactedCallerCommitError = committed is Error ? committed.message() : "no error";

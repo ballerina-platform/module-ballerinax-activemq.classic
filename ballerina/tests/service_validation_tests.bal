@@ -227,6 +227,7 @@ isolated function testSvcWithEmptyTopicName() returns error? {
         topicName: ""
     } service object {
         remote function onMessage(Message message) returns error? {
+            _ = message;
         }
     };
     Error? result = activemqListener.attach(svc);
