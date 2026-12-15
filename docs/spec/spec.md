@@ -60,7 +60,7 @@ This version is built on:
 |---|---|
 | Ballerina distribution | 2201.14.2 |
 | Java | 25 |
-| ActiveMQ client (`activemq-client`) | 6.1.8 |
+| ActiveMQ client (`activemq-client`) | 6.2.4 |
 | Jakarta Messaging API (`jakarta.jms-api`) | 3.1.0 |
 
 ## 2. Connection
