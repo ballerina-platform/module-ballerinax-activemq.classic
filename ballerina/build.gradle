@@ -95,8 +95,10 @@ ballerina {
     packageOrganization = packageOrg
     module = packageName
     // Includes the connector's Java classes. Listing packages replaces the default set, so the Ballerina module
-    // (org ballerinax) is listed too.
-    testCoverageParam = "--code-coverage --coverage-format=xml --includes=io.ballerina.lib.activemq.*:ballerinax.*"
+    // (org ballerinax) is listed too. Observability is on in the tests (see tests/resources/config-test.toml), so
+    // that its code is measured too.
+    testCoverageParam = "--code-coverage --coverage-format=xml --includes=io.ballerina.lib.activemq.*:ballerinax.* " +
+            "--observability-included"
     connector = true
     platform = "java25"
 }
@@ -204,6 +206,15 @@ tasks.register('stopActiveMQBroker') {
     }
 }
 
+tasks.register('copyTestConfig', Copy) {
+    description = 'Copies the test configuration to tests/Config.toml, from which bal test reads the configurable values.'
+    from("${project.projectDir}/tests/resources") {
+        include 'config-test.toml'
+        rename 'config-test.toml', 'Config.toml'
+    }
+    into "${project.projectDir}/tests"
+}
+
 task patchBallerinaScripts(type: PatchBallerinaScriptsTask) {
     dependsOn 'unpackJballerinaTools'
     jballerinaToolsBinPath = layout.buildDirectory.dir("jballerina-tools-${project.ballerinaLangVersion}/bin").get().asFile.absolutePath
@@ -217,8 +228,13 @@ build.dependsOn copyToLib
 build.dependsOn ":${packageName}-native:build"
 
 test.dependsOn ":${packageName}-native:build"
+test.dependsOn "copyTestConfig"
 test.dependsOn "startActiveMQBroker"
 test.finalizedBy "stopActiveMQBroker"
 
 publish.dependsOn build
 publishToMavenLocal.dependsOn build
+
+clean {
+    delete 'tests/Config.toml'
+}

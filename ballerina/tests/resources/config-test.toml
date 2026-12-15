@@ -1,0 +1,9 @@
+# Configuration of the tests. The build copies this file to tests/Config.toml before running the tests.
+# Tracing and metrics are on, so that the tests run the observability code and coverage measures it. The mock
+# reporter and provider keep everything in memory: nothing is sent anywhere.
+
+[ballerina.observe]
+metricsEnabled = true
+metricsReporter = "mock"
+tracingEnabled = true
+tracingProvider = "mock"
