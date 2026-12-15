@@ -132,14 +132,16 @@ public class Caller {
         // service's.
         Session receivingSession = message.getNativeData(MessageMapper.NATIVE_SESSION) instanceof Session session
                 ? session : null;
+        // Captured first: a message the session receives while the acknowledge runs may not be covered by it.
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(receivingSession);
         try {
             Object nativeMessage = message.getNativeData(MessageMapper.NATIVE_MESSAGE);
             if (Objects.nonNull(nativeMessage)) {
                 ((Message) nativeMessage).acknowledge();
-                ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, false);
+                ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, scope, false);
             }
         } catch (JMSException exception) {
-            ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, true);
+            ActiveMQSettlementUtil.settleAcknowledge(environment, receivingSession, scope, true);
             return createError(ACTIVEMQ_ERROR,
                     String.format("Error occurred while sending acknowledgement for the message: %s",
                             exception.getMessage()), exception);

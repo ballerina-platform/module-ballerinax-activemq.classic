@@ -375,3 +375,167 @@ function testDataBindingOtherScalarPayloadTypes() returns error? {
         test:assertEquals(receivedBool.payload, boolPayload, "boolean payload should round-trip");
     }
 }
+
+type AliasedOrderMessage record {|*Message; record {|string name; int age;|} payload;|};
+
+type OrderMessageAlias AliasedOrderMessage;
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingAliasedMessageType() returns error? {
+    check drainQueue("it.databind.alias.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    record {|string name; int age;|} payload = {name: "Ana", age: 30};
+    check producer->send(payload, {queueName: "it.databind.alias.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.alias.queue"});
+    OrderMessageAlias? received = check consumer->receive(5000);
+    check consumer->close();
+    if received is () {
+        test:assertFail("should receive the sent message through an aliased message type");
+    }
+    test:assertEquals(received.payload, payload);
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingNarrowedMapChecksItsEntries() returns error? {
+    check drainQueue("it.databind.narrowmap.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send({name: "Ana", city: "Colombo"}, {queueName: "it.databind.narrowmap.queue"});
+    check producer->send({name: "Ana", age: 30}, {queueName: "it.databind.narrowmap.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.narrowmap.queue"});
+    record {|*Message; map<string> payload;|}|error? strings = consumer->receive(5000);
+    record {|*Message; map<string> payload;|}|error? mixed = consumer->receive(5000);
+    check consumer->close();
+    if strings !is record {|*Message; map<string> payload;|} {
+        test:assertFail("a map of strings should bind to map<string>");
+    }
+    test:assertEquals(strings.payload, {name: "Ana", city: "Colombo"});
+    if mixed !is error {
+        test:assertFail("an int entry shouldn't bind to map<string>");
+    }
+    test:assertTrue(mixed.message().startsWith("Data binding failed: "), mixed.message());
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingConstrainedXmlChecksItsItems() returns error? {
+    check drainQueue("it.databind.xmlelements.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send("<a/><b/>", {queueName: "it.databind.xmlelements.queue"});
+    check producer->send("<!-- not an element -->", {queueName: "it.databind.xmlelements.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.xmlelements.queue"});
+    record {|*Message; xml<xml:Element> payload;|}|error? elements = consumer->receive(5000);
+    record {|*Message; xml<xml:Element> payload;|}|error? comment = consumer->receive(5000);
+    check consumer->close();
+    if elements !is record {|*Message; xml<xml:Element> payload;|} {
+        test:assertFail("a sequence of elements should bind to xml<xml:Element>");
+    }
+    test:assertEquals(elements.payload.length(), 2);
+    if comment !is error {
+        test:assertFail("a comment shouldn't bind to xml<xml:Element>");
+    }
+    test:assertTrue(comment.message().startsWith("Data binding failed: "), comment.message());
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingErrorLeavesOutTheFieldValues() returns error? {
+    check drainQueue("it.databind.secret.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send({user: "bob", code: "value-to-hide"}, {queueName: "it.databind.secret.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.secret.queue"});
+    record {|*Message; record {|string user; int code;|} payload;|}|error? received = consumer->receive(5000);
+    check consumer->close();
+    if received !is error {
+        test:assertFail("a string value shouldn't bind to an int field");
+    }
+    test:assertFalse(received.message().includes("value-to-hide"), received.message());
+    test:assertTrue(received.message().includes("code"), "the error should still name the field");
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingXmlUnionConstraintChecksItsItems() returns error? {
+    check drainQueue("it.databind.xmlunion.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send("<a/><!-- note -->", {queueName: "it.databind.xmlunion.queue"});
+    check producer->send("<?target data?>", {queueName: "it.databind.xmlunion.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.xmlunion.queue"});
+    record {|*Message; xml<xml:Element|xml:Comment> payload;|}|error? allowed = consumer->receive(5000);
+    record {|*Message; xml<xml:Element|xml:Comment> payload;|}|error? instruction = consumer->receive(5000);
+    check consumer->close();
+    if allowed !is record {|*Message; xml<xml:Element|xml:Comment> payload;|} {
+        test:assertFail("an element and a comment should bind to xml<xml:Element|xml:Comment>");
+    }
+    test:assertEquals(allowed.payload.length(), 2);
+    if instruction !is error {
+        test:assertFail("a processing instruction shouldn't bind to xml<xml:Element|xml:Comment>");
+    }
+    test:assertTrue(instruction.message().startsWith("Data binding failed: "), instruction.message());
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingErrorLeavesOutAValueThatLooksLikeTheNextLine() returns error? {
+    check drainQueue("it.databind.lookalike.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    // The value ends with what looks like the start of the next field's diagnostic.
+    check producer->send({user: "bob", code: "start'\n\t\tfield 'x' leaked-rest"},
+        {queueName: "it.databind.lookalike.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.lookalike.queue"});
+    record {|*Message; record {|string user; int code;|} payload;|}|error? received = consumer->receive(5000);
+    check consumer->close();
+    if received !is error {
+        test:assertFail("a string value shouldn't bind to an int field");
+    }
+    test:assertFalse(received.message().includes("start"), received.message());
+    test:assertFalse(received.message().includes("field 'x'"), received.message());
+    test:assertTrue(received.message().includes("code"), "the error should still name the field");
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testDataBindingErrorLeavesOutAValueThatLooksLikeADiagnostic() returns error? {
+    check drainQueue("it.databind.spoof.queue");
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    // The value imitates the end of a whole diagnostic, with text after it.
+    check producer->send({user: "bob", code: "start'\n\t\tshould be of type SECRET"},
+        {queueName: "it.databind.spoof.queue"});
+    check producer->close();
+
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName: "it.databind.spoof.queue"});
+    record {|*Message; record {|string user; int code;|} payload;|}|error? received = consumer->receive(5000);
+    check consumer->close();
+    if received !is error {
+        test:assertFail("a string value shouldn't bind to an int field");
+    }
+    test:assertFalse(received.message().includes("SECRET"), received.message());
+    test:assertTrue(received.message().includes("code"), "the error should still name the field");
+}

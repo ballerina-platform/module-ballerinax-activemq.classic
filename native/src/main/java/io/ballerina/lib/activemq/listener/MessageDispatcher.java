@@ -122,8 +122,10 @@ public class MessageDispatcher {
 
     /**
      * Dispatches a message to onMessage. If onMessage returns an error or panics, or the message can't be bound,
-     * the message is handed back, so it is redelivered and dead-lettered after maximumRedeliveries. A returned
-     * error and a binding failure go to onError, whose span reports the settlement; a panic is logged.
+     * the session's unsettled messages are handed back for redelivery; a message onMessage already acknowledged or
+     * committed stays settled. Once the redelivery policy is used up, the broker's dead-letter policy decides what
+     * happens to them: a non-durable topic subscription's message is discarded rather than dead-lettered. A
+     * returned error and a binding failure go to onError, whose span reports the settlement; a panic is logged.
      */
     public void onMessage(Message message) {
         ActiveMQMetricsUtil.recordReceived(connection, eventSource, message, false);
@@ -269,8 +271,8 @@ public class MessageDispatcher {
     }
 
     /**
-     * Hands back a message that onMessage failed on, so it is redelivered and dead-lettered after
-     * maximumRedeliveries. ActiveMQ only does this itself for auto-ack sessions, once onMessage throws; in
+     * Hands back what the session hasn't settled after onMessage failed, so it is redelivered under the redelivery
+     * policy. ActiveMQ only does this itself for auto-ack sessions, once onMessage throws; in
      * transacted and client-ack sessions the next commit/acknowledge would otherwise remove it.
      *
      * @return whether the session's unsettled messages were handed back now

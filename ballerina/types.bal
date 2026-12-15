@@ -183,8 +183,8 @@ public type CertKey record {|
 # + scheduledDelay - Delay in milliseconds before the first delivery. Scheduling requires
 #                    `schedulerSupport="true"` in the broker configuration
 # + scheduledPeriod - Period in milliseconds between deliveries
-# + scheduledRepeat - Number of additional deliveries after the first. `-1` repeats forever. Requires
-#                     `scheduledPeriod`
+# + scheduledRepeat - Number of additional deliveries after the first, from zero up to the broker's limit (its
+#                     `maxRepeatAllowed` scheduler setting, 1000 by default). Requires `scheduledPeriod`
 # + scheduledCron - Cron expression in the five-field format (e.g., `"0 12 * * *"` for every day at 12:00).
 #                   The other schedule settings then apply each time it fires
 public type SendOptions record {|

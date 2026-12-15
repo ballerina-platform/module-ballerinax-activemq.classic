@@ -65,6 +65,7 @@ isolated function testSSLQueueWithKeyStore() returns error? {
     lock {
         count = sslQueueReceivedMessageCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL queue did not receive the expected number of messages");
 }
 
@@ -107,6 +108,7 @@ isolated function testSSLTopicWithKeyStore() returns error? {
     lock {
         count = sslTopicReceivedMessageCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL topic did not receive the expected number of messages");
 }
 
@@ -151,6 +153,7 @@ isolated function testSSLWithCertKeyConfiguration() returns error? {
     lock {
         count = sslWithCertKeyReceivedMessageCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL CertKey queue did not receive the expected number of messages");
 }
 
@@ -200,6 +203,7 @@ isolated function testSSLWithTransactions() returns error? {
     lock {
         count = sslTransactionsMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL transaction queue did not receive the expected number of messages");
 }
 
@@ -249,6 +253,7 @@ isolated function testSSLWithClientAcknowledge() returns error? {
     lock {
         count = sslClientAckMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL client ack queue did not receive the expected number of messages");
 }
 
@@ -302,6 +307,7 @@ isolated function testSSLWithMessageSelector() returns error? {
     lock {
         count = sslSelectorMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL selector queue should receive only messages matching selector");
 }
 
@@ -348,6 +354,7 @@ isolated function testSSLWithDurableTopic() returns error? {
     lock {
         count = sslDurableTopicMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL durable topic did not receive the expected number of messages");
 }
 
@@ -396,6 +403,7 @@ isolated function testSSLWithExclusiveConsumer() returns error? {
     lock {
         count = sslExclusiveMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL exclusive queue did not receive the expected number of messages");
 }
 
@@ -445,6 +453,7 @@ isolated function testSSLWithAuthentication() returns error? {
     lock {
         count = sslAuthMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL auth queue did not receive the expected number of messages");
 }
 
@@ -490,6 +499,7 @@ isolated function testSSLQueueWithJksKeyStore() returns error? {
     lock {
         count = sslJksKeyStoreMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL JKS keystore queue did not receive the expected number of messages");
 }
 
@@ -539,5 +549,6 @@ isolated function testSSLWithTrustStoreRecordConfiguration() returns error? {
     lock {
         count = sslTrustStoreRecordMsgCount;
     }
+    check sslListener.gracefulStop();
     test:assertEquals(count, 1, "SSL TrustStore-record queue did not receive the expected number of messages");
 }

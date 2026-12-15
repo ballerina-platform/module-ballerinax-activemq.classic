@@ -74,6 +74,9 @@ function testListenerStopDoesNotLoseAutoAckMessages() returns error? {
     }
     int processedAtStop = processedCount();
     check stopLossListener.gracefulStop();
+    // Otherwise the test never stopped the listener while it was delivering.
+    test:assertTrue(processedAtStop >= STOP_LOSS_PROCESSED_BEFORE_STOP,
+        string `the listener should have been delivering when it stopped, but had processed ${processedAtStop}`);
     runtime:sleep(TEST_WAIT_TIME);
 
     map<boolean> processed = {};

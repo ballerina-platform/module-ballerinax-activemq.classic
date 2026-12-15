@@ -16,6 +16,7 @@
 
 import ballerina/lang.runtime;
 import ballerina/test;
+import ballerina/time;
 
 isolated int itCleanupListenerCount = 0;
 
@@ -123,6 +124,33 @@ function testItListenerStartAfterDetach() returns error? {
 @test:Config {
     groups: ["integration", "cleanup"]
 }
+function testItDetachFromAnotherListenerReturnsError() returns error? {
+    check drainQueue("it.cleanup.foreign.detach.queue");
+    Listener ownerListener = check new (brokerUrl, username = username, password = password);
+    Listener otherListener = check new (brokerUrl, username = username, password = password);
+    Service ownedSvc = @ServiceConfig {
+        queueName: "it.cleanup.foreign.detach.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+        }
+    };
+    check ownerListener.attach(ownedSvc, "it-foreign-detach-svc");
+    check ownerListener.'start();
+
+    error? result = otherListener.detach(ownedSvc);
+
+    // The owner still has its service, so it stops cleanly.
+    check ownerListener.gracefulStop();
+    check otherListener.gracefulStop();
+    if result !is error {
+        test:assertFail("detaching a service from a listener it isn't attached to should return an error");
+    }
+    test:assertTrue(result.message().includes("isn't attached to this listener"), result.message());
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
 function testItListenerGracefulStopAfterPartialDetach() returns error? {
     check drainQueue("it.cleanup.detach2.queue");
     check drainQueue("it.cleanup.detach3.queue");
@@ -185,4 +213,134 @@ function testItListenerDetachStopsDelivery() returns error? {
         "detach() should stop delivery -- the second message must not reach the detached service");
 
     check detachDeliveryListener.gracefulStop();
+}
+
+// How long a stop called from onMessage took, and its result; "" until it returns.
+isolated [decimal, string] selfStop = [-1, ""];
+
+isolated function recordSelfStop(decimal startedAt, error? result) {
+    decimal seconds = time:monotonicNow() - startedAt;
+    string outcome = result is error ? result.message() : "ok";
+    lock {
+        selfStop = [seconds, outcome];
+    }
+}
+
+isolated function selfStopOutcome() returns [decimal, string] {
+    lock {
+        return [selfStop[0], selfStop[1]];
+    }
+}
+
+isolated function resetSelfStop() {
+    lock {
+        selfStop = [-1, ""];
+    }
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
+function testItDetachFromItsOwnOnMessageReturnsPromptly() returns error? {
+    string queueName = "it.cleanup.selfdetach.queue";
+    check drainQueue(queueName);
+    resetSelfStop();
+    final Listener selfDetachListener = check new (brokerUrl, username = username, password = password);
+    Service svc = @ServiceConfig {
+        queueName: "it.cleanup.selfdetach.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            decimal startedAt = time:monotonicNow();
+            recordSelfStop(startedAt, selfDetachListener.detach(self));
+        }
+    };
+    check selfDetachListener.attach(svc, "it-self-detach-svc");
+    check selfDetachListener.'start();
+    check sendToQueue(BROKER_URL, queueName, "detach yourself");
+
+    _ = waitUntil(isolated function () returns boolean => selfStopOutcome()[1] != "");
+    check selfDetachListener.gracefulStop();
+    [decimal, string] [seconds, result] = selfStopOutcome();
+    test:assertEquals(result, "ok", "detach from onMessage should succeed");
+    test:assertTrue(seconds < 5d, string `detach from onMessage took ${seconds} s`);
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"],
+    dependsOn: [testItDetachFromItsOwnOnMessageReturnsPromptly]
+}
+function testItGracefulStopFromOnMessageReturnsPromptly() returns error? {
+    string queueName = "it.cleanup.selfstop.queue";
+    check drainQueue(queueName);
+    resetSelfStop();
+    final Listener selfStopListener = check new (brokerUrl, username = username, password = password);
+    Service svc = @ServiceConfig {
+        queueName: "it.cleanup.selfstop.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            decimal startedAt = time:monotonicNow();
+            recordSelfStop(startedAt, selfStopListener.gracefulStop());
+        }
+    };
+    check selfStopListener.attach(svc, "it-self-stop-svc");
+    check selfStopListener.'start();
+    check sendToQueue(BROKER_URL, queueName, "stop the listener");
+
+    _ = waitUntil(isolated function () returns boolean => selfStopOutcome()[1] != "", 45);
+    [decimal, string] [seconds, result] = selfStopOutcome();
+    test:assertEquals(result, "ok", "gracefulStop from onMessage should succeed");
+    test:assertTrue(seconds < 5d, string `gracefulStop from onMessage took ${seconds} s`);
+}
+
+// The acknowledge's result after a stop from onMessage; "" until it returns.
+isolated string selfStopAckResult = "";
+
+isolated function recordSelfStopAck(error? result) {
+    lock {
+        selfStopAckResult = result is error ? result.message() : "ok";
+    }
+}
+
+isolated function selfStopAckOutcome() returns string {
+    lock {
+        return selfStopAckResult;
+    }
+}
+
+@test:Config {
+    groups: ["integration", "cleanup"],
+    dependsOn: [testItGracefulStopFromOnMessageReturnsPromptly]
+}
+function testItAcknowledgeAfterDetachAndStopFromOnMessageSucceeds() returns error? {
+    string queueName = "it.cleanup.selfstop.ack.queue";
+    check drainQueue(queueName);
+    lock {
+        selfStopAckResult = "";
+    }
+    final Listener selfStopAckListener = check new (brokerUrl, username = username, password = password);
+    Service svc = @ServiceConfig {
+        queueName: "it.cleanup.selfstop.ack.queue",
+        sessionAckMode: CLIENT_ACKNOWLEDGE
+    } service object {
+        remote function onMessage(Message message, Caller caller) returns error? {
+            // The detach takes the service out of the listener's list before the stop.
+            error? detached = selfStopAckListener.detach(self);
+            error? stopped = selfStopAckListener.gracefulStop();
+            if detached is error || stopped is error {
+                recordSelfStopAck(detached is error ? detached : stopped);
+                return;
+            }
+            error? acknowledged = caller->acknowledge(message);
+            recordSelfStopAck(acknowledged);
+        }
+    };
+    check selfStopAckListener.attach(svc, "it-self-stop-ack-svc");
+    check selfStopAckListener.'start();
+    check sendToQueue(BROKER_URL, queueName, "acknowledge after the stop");
+
+    _ = waitUntil(isolated function () returns boolean => selfStopAckOutcome() != "", 45);
+    test:assertEquals(selfStopAckOutcome(), "ok", "the acknowledge after detach and gracefulStop should succeed");
+    // Wait for the background close, then check the acknowledged message isn't redelivered.
+    runtime:sleep(2);
+    test:assertEquals(check receiveTexts(queueName), [], "the acknowledged message shouldn't come back");
 }

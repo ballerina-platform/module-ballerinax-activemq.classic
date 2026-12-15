@@ -94,6 +94,7 @@ function testConsumerFailedBlockRedelivers() returns error? {
     MessageConsumer consumer = check newTransactedConsumer(queueName);
 
     boolean received = false;
+    error? blockFailure = ();
     do {
         transaction {
             TextMessage? first = check consumer->receive(5000);
@@ -104,8 +105,12 @@ function testConsumerFailedBlockRedelivers() returns error? {
             check failStep();
             check commit;
         }
-    } on fail {
+    } on fail error e {
+        blockFailure = e;
     }
+    // The block must fail at the injected step, not at an earlier receive or acknowledge.
+    test:assertTrue(blockFailure is error && blockFailure.message() == "simulated failure",
+        "the block should fail with the injected error");
     TextMessage? redelivered = ();
     transaction {
         redelivered = check consumer->receive(5000);
