@@ -25,6 +25,7 @@ import io.ballerina.runtime.api.values.BString;
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
 import jakarta.jms.JMSException;
+import jakarta.jms.MapMessage;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
@@ -608,6 +609,68 @@ public final class TestProducer {
             if (session != null) {
                 session.close();
             }
+            if (connection != null) {
+                connection.close();
+            }
+        }
+    }
+
+    /**
+     * Sends a TextMessage whose properties use JMS types a Ballerina sender can't produce (short and float), and
+     * that carries a {@code traceparent} property from another tracer.
+     *
+     * @param brokerUrl The broker URL
+     * @param queueName The queue name
+     * @param message   The message text
+     * @throws JMSException If message sending fails
+     */
+    public static void sendMessageWithJavaOnlyPropertyTypes(BString brokerUrl, BString queueName, BString message)
+            throws JMSException {
+        sendWith(brokerUrl, queueName, session -> {
+            TextMessage textMessage = session.createTextMessage(message.getValue());
+            textMessage.setShortProperty("shortProp", (short) 7);
+            textMessage.setFloatProperty("floatProp", 1.5f);
+            textMessage.setStringProperty("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
+            return textMessage;
+        });
+    }
+
+    /**
+     * Sends a MapMessage whose entries use JMS types a Ballerina sender can't produce: int, short, float and char.
+     * A char has no classic:Property equivalent.
+     *
+     * @param brokerUrl The broker URL
+     * @param queueName The queue name
+     * @throws JMSException If message sending fails
+     */
+    public static void sendMapMessageWithJavaOnlyTypes(BString brokerUrl, BString queueName) throws JMSException {
+        sendWith(brokerUrl, queueName, session -> {
+            MapMessage mapMessage = session.createMapMessage();
+            mapMessage.setInt("intEntry", 42);
+            mapMessage.setShort("shortEntry", (short) 7);
+            mapMessage.setFloat("floatEntry", 1.5f);
+            mapMessage.setChar("charEntry", 'c');
+            return mapMessage;
+        });
+    }
+
+    private interface MessageFactory {
+        Message create(Session session) throws JMSException;
+    }
+
+    private static void sendWith(BString brokerUrl, BString queueName, MessageFactory messageFactory)
+            throws JMSException {
+        Connection connection = null;
+        try {
+            connection = createConnectionFactory(brokerUrl.getValue()).createConnection();
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            MessageProducer producer = session.createProducer(session.createQueue(queueName.getValue()));
+            producer.send(messageFactory.create(session));
+        } catch (JMSException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new JMSException("Failed to create connection: " + e.getMessage());
+        } finally {
             if (connection != null) {
                 connection.close();
             }

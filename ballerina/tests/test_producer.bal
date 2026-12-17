@@ -158,3 +158,24 @@ isolated function sendMessageWithUnsupportedPropertyType(string brokerUrl, strin
         returns error? = @java:Method {
     'class: "io.ballerina.lib.activemq.util.TestProducer"
 } external;
+
+# Sends a text message with short and float properties, which a Ballerina sender can't produce, and a
+# `traceparent` property from another tracer.
+#
+# + brokerUrl - The broker URL (e.g., "tcp://localhost:61616")
+# + queueName - The queue name
+# + message - The message text
+# + return - Error if sending fails
+isolated function sendMessageWithJavaOnlyPropertyTypes(string brokerUrl, string queueName, string message)
+        returns error? = @java:Method {
+    'class: "io.ballerina.lib.activemq.util.TestProducer"
+} external;
+
+# Sends a map message with int, short, float and char entries, which a Ballerina sender can't produce.
+#
+# + brokerUrl - The broker URL (e.g., "tcp://localhost:61616")
+# + queueName - The queue name
+# + return - Error if sending fails
+isolated function sendMapMessageWithJavaOnlyTypes(string brokerUrl, string queueName) returns error? = @java:Method {
+    'class: "io.ballerina.lib.activemq.util.TestProducer"
+} external;
