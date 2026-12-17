@@ -41,7 +41,7 @@ plugins {
     id "com.gradle.develocity" version "3.19.2"
 }
 
-def projectName = 'activemq'
+def projectName = 'activemq.classic'
 rootProject.name = "module-ballerinax-${projectName}"
 
 include ":checkstyle"

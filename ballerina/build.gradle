@@ -17,6 +17,8 @@
  */
 
 import org.apache.tools.ant.taskdefs.condition.Os
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JavaToolchainService
 import org.gradle.process.ExecOperations
 
 import javax.inject.Inject
@@ -25,13 +27,51 @@ abstract class BallerinaExecHelper {
     @Inject abstract ExecOperations getExecOperations()
 }
 
+// Runs on every build: it only rewrites a script whose content changes.
+@UntrackedTask(because = "it patches scripts that other tasks unpack")
+abstract class PatchBallerinaScriptsTask extends DefaultTask {
+    @Inject abstract JavaToolchainService getJavaToolchainService()
+    @Input abstract Property<String> getJballerinaToolsBinPath()
+    @Input abstract Property<String> getBallerinaRuntimeBinPath()
+
+    @TaskAction
+    void patch() {
+        def launcher = javaToolchainService.launcherFor { spec ->
+            spec.languageVersion.set(JavaLanguageVersion.of(25))
+        }.get()
+        def java25Home = launcher.executablePath.asFile.parentFile.parentFile.absolutePath
+
+        [new File(jballerinaToolsBinPath.get()), new File(ballerinaRuntimeBinPath.get())].each { binDir ->
+            if (binDir.exists()) {
+                binDir.eachFile { file ->
+                    file.setExecutable(true)
+                    if (!file.name.endsWith('.bat') && !file.name.endsWith('.cmd')) {
+                        def original = file.text
+                        def lines = original.split('\n').toList()
+                        lines = lines.collect { it.replace('--sun-misc-unsafe-memory-access=allow', '').trim() }.findAll { !it.isEmpty() }
+                        def shebangIdx = lines.findIndexOf { it.startsWith('#!') }
+                        // The export this task adds is marked, so a later run replaces it if the toolchain moves.
+                        def marker = ' # set by patchBallerinaScripts'
+                        lines = lines.findAll { !it.endsWith(marker) }
+                        if (shebangIdx >= 0 && !lines.any { it.startsWith('export JAVA_HOME=') }) {
+                            lines.add(shebangIdx + 1, "export JAVA_HOME='${java25Home}'${marker}")
+                        }
+                        def patched = lines.join('\n') + '\n'
+                        if (patched != original) { file.text = patched }
+                    }
+                }
+            }
+        }
+    }
+}
+
 plugins {
     id 'io.ballerina.plugin'
 }
 
 description = 'Ballerina - ActiveMQ Ballerina Connector'
 
-def packageName = "activemq"
+def packageName = "activemq.classic"
 def packageOrg = "ballerinax"
 def tomlVersion = stripBallerinaExtensionVersion("${project.version}")
 def ballerinaTomlFilePlaceHolder = new File("${project.rootDir}/build-config/resources/Ballerina.toml")
@@ -54,9 +94,13 @@ def stripBallerinaExtensionVersion(String extVersion) {
 ballerina {
     packageOrganization = packageOrg
     module = packageName
-    testCoverageParam = "--code-coverage --coverage-format=xml"
+    // Includes the connector's Java classes. Listing packages replaces the default set, so the Ballerina module
+    // (org ballerinax) is listed too. Observability is on in the tests (see tests/resources/config-test.toml), so
+    // that its code is measured too.
+    testCoverageParam = "--code-coverage --coverage-format=xml --includes=io.ballerina.lib.activemq.*:ballerinax.* " +
+            "--observability-included"
     connector = true
-    platform = "java21"
+    platform = "java25"
 }
 
 configurations {
@@ -64,12 +108,10 @@ configurations {
 }
 
 dependencies {
-    /* ActiveMQ dependencies */
     externalJars(group: 'org.apache.activemq', name: 'activemq-client', version: "${activeMQVersion}") {
         transitive = true
     }
 
-    /* JMS dependencies */
     externalJars(group: 'jakarta.jms', name: 'jakarta.jms-api', version: "${jmsVersion}") {
         transitive = false
     }
@@ -164,12 +206,49 @@ tasks.register('stopActiveMQBroker') {
     }
 }
 
+// A developer's own tests/Config.toml (see README.md) is kept: the build copies its test configuration there only
+// when the file doesn't exist or is an unchanged copy, and clean deletes only an unchanged copy. Any edit makes the
+// file the developer's, so an edited copy is kept too.
+def testConfig = file('tests/Config.toml')
+def isCopiedTestConfig = {
+    testConfig.exists() && testConfig.text.replace('\r\n', '\n') ==
+            file('tests/resources/config-test.toml').text.replace('\r\n', '\n')
+}
+
+tasks.register('copyTestConfig', Copy) {
+    description = 'Copies the test configuration to tests/Config.toml, from which bal test reads the configurable values.'
+    onlyIf('tests/Config.toml is missing or an unchanged copy') { !testConfig.exists() || isCopiedTestConfig() }
+    from("${project.projectDir}/tests/resources") {
+        include 'config-test.toml'
+        rename 'config-test.toml', 'Config.toml'
+    }
+    into "${project.projectDir}/tests"
+}
+
+task patchBallerinaScripts(type: PatchBallerinaScriptsTask) {
+    dependsOn 'unpackJballerinaTools'
+    jballerinaToolsBinPath = layout.buildDirectory.dir("jballerina-tools-${project.ballerinaLangVersion}/bin").get().asFile.absolutePath
+    ballerinaRuntimeBinPath = "${rootProject.projectDir.absolutePath}/target/ballerina-runtime/bin"
+}
+
+build.dependsOn patchBallerinaScripts
+test.dependsOn patchBallerinaScripts
+
 build.dependsOn copyToLib
 build.dependsOn ":${packageName}-native:build"
 
 test.dependsOn ":${packageName}-native:build"
+test.dependsOn "copyTestConfig"
 test.dependsOn "startActiveMQBroker"
 test.finalizedBy "stopActiveMQBroker"
 
 publish.dependsOn build
 publishToMavenLocal.dependsOn build
+
+clean {
+    doLast {
+        if (isCopiedTestConfig()) {
+            testConfig.delete()
+        }
+    }
+}

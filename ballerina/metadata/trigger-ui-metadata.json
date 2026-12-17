@@ -1,0 +1,1128 @@
+{
+  "version": "v1.0",
+  "metadata": {
+    "kind": "event"
+  },
+  "trigger": {
+    "displayName": "ActiveMQ Classic Event Integration",
+    "shortDisplayName": "ActiveMQ Classic",
+    "description": "Create a service to consume messages from an ActiveMQ Classic queue or topic",
+    "type": "activemq.classic"
+  },
+  "readOnlyMetadata": [
+    {
+      "key": "queueName",
+      "displayName": "Queue Name",
+      "path": "ServiceConfig.queueName",
+      "extractor": "SERVICE_ANNOTATION"
+    },
+    {
+      "key": "topicName",
+      "displayName": "Topic Name",
+      "path": "ServiceConfig.topicName",
+      "extractor": "SERVICE_ANNOTATION"
+    }
+  ],
+  "initForm": {
+    "metadata": {
+      "label": "ActiveMQ Classic Service",
+      "description": "Choose the queue or topic this service consumes from"
+    },
+    "fields": [
+      {
+        "target": {
+          "kind": "serviceAnnotationField",
+          "serviceType": "$service",
+          "annotation": "$serviceConfig",
+          "path": "destination"
+        },
+        "source": {
+          "construct": {
+            "kind": "SERVICE_ANNOTATION"
+          },
+          "argument": {
+            "originalName": "ServiceConfig"
+          },
+          "module": {
+            "name": "classic"
+          }
+        },
+        "metadata": {
+          "label": "Destination",
+          "description": "The ActiveMQ Classic destination to consume messages from."
+        },
+        "state": {
+          "enabled": true,
+          "editable": true,
+          "optional": false,
+          "advanced": false
+        },
+        "key": "destination",
+        "default": "queue",
+        "choices": [
+          {
+            "metadata": {
+              "label": "Queue",
+              "description": "Consume from a queue. Each message is delivered to one consumer."
+            },
+            "properties": {
+              "queueName": {
+                "key": "queueName",
+                "placeholder": "myQueue",
+                "default": "",
+                "validations": [
+                  {
+                    "rule": "common.validate.required"
+                  }
+                ],
+                "metadata": {
+                  "label": "Queue Name",
+                  "description": "The name of the queue to consume from."
+                },
+                "source": {
+                  "construct": {
+                    "kind": "SERVICE_ANNOTATION"
+                  },
+                  "argument": {
+                    "originalName": "ServiceConfig"
+                  },
+                  "module": {
+                    "name": "classic"
+                  },
+                  "path": "queueName"
+                },
+                "state": {
+                  "enabled": true,
+                  "editable": true,
+                  "optional": false,
+                  "advanced": false
+                }
+              },
+              "exclusive": {
+                "key": "exclusive",
+                "default": "false",
+                "metadata": {
+                  "label": "Exclusive",
+                  "description": "Request ActiveMQ's exclusive consumer behaviour for the queue: the broker delivers its messages to one consumer at a time, and another consumer takes over if that one disconnects."
+                },
+                "widget": {
+                  "widgetKind": "FLAG",
+                  "selected": true,
+                  "ballerinaType": "boolean"
+                },
+                "source": {
+                  "construct": {
+                    "kind": "SERVICE_ANNOTATION"
+                  },
+                  "argument": {
+                    "originalName": "ServiceConfig"
+                  },
+                  "module": {
+                    "name": "classic"
+                  },
+                  "path": "exclusive"
+                },
+                "state": {
+                  "enabled": true,
+                  "editable": true,
+                  "optional": true,
+                  "advanced": true
+                }
+              }
+            },
+            "source": {
+              "construct": {
+                "kind": "MAPPING_CONSTRUCTOR"
+              }
+            },
+            "state": {
+              "enabled": true,
+              "editable": true,
+              "optional": false,
+              "advanced": false
+            }
+          },
+          {
+            "metadata": {
+              "label": "Topic",
+              "description": "Subscribe to a topic. Each subscriber receives its own copy of every message."
+            },
+            "properties": {
+              "topicName": {
+                "key": "topicName",
+                "placeholder": "myTopic",
+                "default": "",
+                "validations": [
+                  {
+                    "rule": "common.validate.required"
+                  }
+                ],
+                "metadata": {
+                  "label": "Topic Name",
+                  "description": "The name of the topic to subscribe to."
+                },
+                "source": {
+                  "construct": {
+                    "kind": "SERVICE_ANNOTATION"
+                  },
+                  "argument": {
+                    "originalName": "ServiceConfig"
+                  },
+                  "module": {
+                    "name": "classic"
+                  },
+                  "path": "topicName"
+                },
+                "state": {
+                  "enabled": true,
+                  "editable": true,
+                  "optional": false,
+                  "advanced": false
+                }
+              },
+              "noLocal": {
+                "key": "noLocal",
+                "default": "false",
+                "metadata": {
+                  "label": "No Local",
+                  "description": "Skip messages published to the topic on this listener's own connection. Messages sent through a classic:MessageProducer are still delivered, because each client opens its own connection."
+                },
+                "widget": {
+                  "widgetKind": "FLAG",
+                  "selected": true,
+                  "ballerinaType": "boolean"
+                },
+                "source": {
+                  "construct": {
+                    "kind": "SERVICE_ANNOTATION"
+                  },
+                  "argument": {
+                    "originalName": "ServiceConfig"
+                  },
+                  "module": {
+                    "name": "classic"
+                  },
+                  "path": "noLocal"
+                },
+                "state": {
+                  "enabled": true,
+                  "editable": true,
+                  "optional": true,
+                  "advanced": true
+                }
+              },
+              "consumerType": {
+                "key": "consumerType",
+                "default": "0",
+                "metadata": {
+                  "label": "Subscription",
+                  "description": "A default subscription receives only messages published while it is connected. A durable subscription keeps messages for it while it is disconnected."
+                },
+                "choices": [
+                  {
+                    "metadata": {
+                      "label": "Default",
+                      "description": "Receives only messages published while the service is connected."
+                    },
+                    "state": {
+                      "enabled": true,
+                      "editable": true,
+                      "optional": false,
+                      "advanced": false
+                    }
+                  },
+                  {
+                    "metadata": {
+                      "label": "Durable",
+                      "description": "The broker keeps messages for the subscription while the service is disconnected. Set a stable Client ID on the listener, because the subscription is identified by the client ID and the subscriber name."
+                    },
+                    "properties": {
+                      "consumerTypeValue": {
+                        "key": "consumerTypeValue",
+                        "default": "\"DURABLE\"",
+                        "metadata": {
+                          "label": "Consumer Type",
+                          "description": "Recorded as \"DURABLE\" to match the selection above."
+                        },
+                        "state": {
+                          "hidden": true,
+                          "editable": false,
+                          "enabled": true,
+                          "optional": false,
+                          "advanced": false
+                        },
+                        "source": {
+                          "construct": {
+                            "kind": "SERVICE_ANNOTATION"
+                          },
+                          "argument": {
+                            "originalName": "ServiceConfig"
+                          },
+                          "module": {
+                            "name": "classic"
+                          },
+                          "path": "consumerType"
+                        },
+                        "widget": {
+                          "widgetKind": "TEXT",
+                          "selected": true,
+                          "ballerinaType": "classic:ConsumerType"
+                        }
+                      },
+                      "subscriberName": {
+                        "key": "subscriberName",
+                        "placeholder": "mySubscription",
+                        "default": "",
+                        "validations": [
+                          {
+                            "rule": "common.validate.required"
+                          }
+                        ],
+                        "metadata": {
+                          "label": "Subscriber Name",
+                          "description": "The name that identifies the durable subscription."
+                        },
+                        "source": {
+                          "construct": {
+                            "kind": "SERVICE_ANNOTATION"
+                          },
+                          "argument": {
+                            "originalName": "ServiceConfig"
+                          },
+                          "module": {
+                            "name": "classic"
+                          },
+                          "path": "subscriberName"
+                        },
+                        "state": {
+                          "enabled": true,
+                          "editable": true,
+                          "optional": false,
+                          "advanced": false
+                        }
+                      }
+                    },
+                    "state": {
+                      "enabled": false,
+                      "editable": true,
+                      "optional": false,
+                      "advanced": false
+                    }
+                  }
+                ],
+                "state": {
+                  "enabled": true,
+                  "editable": true,
+                  "optional": true,
+                  "advanced": false
+                }
+              }
+            },
+            "source": {
+              "construct": {
+                "kind": "MAPPING_CONSTRUCTOR"
+              }
+            },
+            "state": {
+              "enabled": false,
+              "editable": true,
+              "optional": false,
+              "advanced": false
+            }
+          }
+        ]
+      },
+      {
+        "target": {
+          "kind": "serviceAnnotationField",
+          "serviceType": "$service",
+          "annotation": "$serviceConfig",
+          "path": "sessionAckMode"
+        },
+        "metadata": {
+          "label": "Acknowledgement Mode",
+          "description": "How the session acknowledges delivered messages. In Client Acknowledge and Session Transacted modes, include the caller to settle messages. A topic service in Dups Ok Acknowledge mode behaves as in Auto Acknowledge mode."
+        },
+        "source": {
+          "construct": {
+            "kind": "SERVICE_ANNOTATION"
+          },
+          "argument": {
+            "originalName": "ServiceConfig"
+          },
+          "module": {
+            "name": "classic"
+          },
+          "path": "sessionAckMode"
+        },
+        "state": {
+          "enabled": true,
+          "editable": true,
+          "optional": true,
+          "advanced": false
+        },
+        "key": "sessionAckMode",
+        "default": "\"AUTO_ACKNOWLEDGE\"",
+        "widget": {
+          "widgetKind": "SINGLE_SELECT",
+          "selected": true,
+          "ballerinaType": "classic:AcknowledgementMode",
+          "options": [
+            {
+              "label": "Auto Acknowledge",
+              "value": "\"AUTO_ACKNOWLEDGE\""
+            },
+            {
+              "label": "Client Acknowledge",
+              "value": "\"CLIENT_ACKNOWLEDGE\""
+            },
+            {
+              "label": "Dups Ok Acknowledge",
+              "value": "\"DUPS_OK_ACKNOWLEDGE\""
+            },
+            {
+              "label": "Session Transacted",
+              "value": "\"SESSION_TRANSACTED\""
+            }
+          ]
+        }
+      },
+      {
+        "target": {
+          "kind": "serviceAnnotationField",
+          "serviceType": "$service",
+          "annotation": "$serviceConfig",
+          "path": "messageSelector"
+        },
+        "metadata": {
+          "label": "Message Selector",
+          "description": "A JMS message selector. Only messages whose properties match it are delivered, for example \"priority = 'high'\". Leave empty to receive every message."
+        },
+        "source": {
+          "construct": {
+            "kind": "SERVICE_ANNOTATION"
+          },
+          "argument": {
+            "originalName": "ServiceConfig"
+          },
+          "module": {
+            "name": "classic"
+          },
+          "path": "messageSelector"
+        },
+        "state": {
+          "enabled": true,
+          "editable": true,
+          "optional": true,
+          "advanced": true
+        },
+        "key": "messageSelector",
+        "placeholder": "priority = 'high'",
+        "default": ""
+      },
+      {
+        "target": {
+          "kind": "serviceAnnotationField",
+          "serviceType": "$service",
+          "annotation": "$serviceConfig",
+          "path": "redeliveryPolicy"
+        },
+        "metadata": {
+          "label": "Redelivery Policy",
+          "description": "How this service's failed messages are redelivered. Overrides the listener's redelivery policy."
+        },
+        "source": {
+          "construct": {
+            "kind": "SERVICE_ANNOTATION"
+          },
+          "argument": {
+            "originalName": "ServiceConfig"
+          },
+          "module": {
+            "name": "classic"
+          },
+          "path": "redeliveryPolicy"
+        },
+        "state": {
+          "enabled": true,
+          "editable": true,
+          "optional": true,
+          "advanced": true
+        },
+        "key": "redeliveryPolicy",
+        "default": ""
+      }
+    ]
+  },
+  "listeners": [
+    {
+      "target": "$listener",
+      "form": {
+        "section": {
+          "label": "Configure ActiveMQ Classic Listener",
+          "description": "Select an existing listener or create a new one"
+        },
+        "createNew": {
+          "label": "Create new",
+          "description": "Create a new ActiveMQ Classic listener"
+        },
+        "listenerConfig": {
+          "label": "Listener Configurations",
+          "description": "Configure the ActiveMQ Classic broker connection"
+        },
+        "useExisting": {
+          "label": "Use existing",
+          "description": "Select an existing ActiveMQ Classic listener"
+        },
+        "existingListener": {
+          "label": "Listener",
+          "description": "Select an existing listener to attach to."
+        }
+      },
+      "formFields": {
+        "listenerVarName": {
+          "key": "listenerVarName",
+          "default": "activemqListener",
+          "validations": [
+            {
+              "rule": "common.validate.identifier"
+            },
+            {
+              "rule": "ls.validate.unique.listener.name",
+              "message": "A listener with this name already exists in the project"
+            }
+          ],
+          "metadata": {
+            "label": "Listener Name",
+            "description": "Provide a name for the listener being created"
+          },
+          "source": {
+            "construct": {
+              "kind": "LISTENER_VAR_NAME"
+            }
+          },
+          "state": {
+            "enabled": true,
+            "editable": true,
+            "optional": false,
+            "advanced": false
+          }
+        },
+        "url": {
+          "key": "url",
+          "placeholder": "tcp://localhost:61616",
+          "default": "\"tcp://localhost:61616\"",
+          "validations": [
+            {
+              "rule": "common.validate.required"
+            }
+          ],
+          "metadata": {
+            "label": "Broker URL",
+            "description": "The URL used to establish the ActiveMQ Classic connection, for example tcp://localhost:61616, ssl://localhost:61617 or failover:(tcp://host1:61616,tcp://host2:61616)"
+          },
+          "source": {
+            "argument": {
+              "kind": "LISTENER_PARAM_REQUIRED",
+              "originalName": "url",
+              "position": 1
+            }
+          },
+          "state": {
+            "enabled": true,
+            "editable": true,
+            "optional": false,
+            "advanced": false
+          }
+        },
+        "username": {
+          "key": "username",
+          "placeholder": "admin",
+          "default": "",
+          "metadata": {
+            "label": "Username",
+            "description": "Username for broker authentication. Set it together with the password."
+          },
+          "source": {
+            "argument": {
+              "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+              "originalName": "username"
+            },
+            "path": "username"
+          },
+          "state": {
+            "enabled": true,
+            "editable": true,
+            "optional": true,
+            "advanced": false
+          }
+        },
+        "password": {
+          "key": "password",
+          "placeholder": "",
+          "default": "",
+          "metadata": {
+            "label": "Password",
+            "description": "Password for broker authentication. Set it together with the username."
+          },
+          "source": {
+            "argument": {
+              "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+              "originalName": "password"
+            },
+            "path": "password"
+          },
+          "state": {
+            "enabled": true,
+            "editable": true,
+            "optional": true,
+            "advanced": false
+          }
+        },
+        "advancedConfig": {
+          "key": "advancedConfig",
+          "metadata": {
+            "label": "Advanced Configurations",
+            "description": "Client ID, TLS, redelivery and prefetch settings."
+          },
+          "state": {
+            "advanced": true,
+            "enabled": true,
+            "editable": true,
+            "optional": true
+          },
+          "properties": {
+            "clientID": {
+              "key": "clientID",
+              "placeholder": "myClient",
+              "default": "",
+              "metadata": {
+                "label": "Client ID",
+                "description": "The JMS client ID for this connection. It can also be set in Properties or through jms.clientID in the broker URL. If none is set, a random ID is generated on every start, so set a stable one for a durable topic subscription."
+              },
+              "state": {
+                "advanced": true,
+                "enabled": true,
+                "editable": true,
+                "optional": true
+              },
+              "source": {
+                "argument": {
+                  "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+                  "originalName": "clientID"
+                },
+                "path": "clientID"
+              }
+            },
+            "secureSocket": {
+              "key": "secureSocket",
+              "default": "",
+              "metadata": {
+                "label": "Secure Socket",
+                "description": "The SSL/TLS configuration for an ssl:// broker URL."
+              },
+              "state": {
+                "advanced": true,
+                "enabled": true,
+                "editable": true,
+                "optional": true
+              },
+              "source": {
+                "argument": {
+                  "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+                  "originalName": "secureSocket"
+                },
+                "path": "secureSocket"
+              }
+            },
+            "redeliveryPolicy": {
+              "key": "redeliveryPolicy",
+              "default": "",
+              "metadata": {
+                "label": "Redelivery Policy",
+                "description": "How failed messages are redelivered. Once redeliveries run out, the broker's dead-letter policy applies."
+              },
+              "state": {
+                "advanced": true,
+                "enabled": true,
+                "editable": true,
+                "optional": true
+              },
+              "source": {
+                "argument": {
+                  "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+                  "originalName": "redeliveryPolicy"
+                },
+                "path": "redeliveryPolicy"
+              }
+            },
+            "prefetchPolicy": {
+              "key": "prefetchPolicy",
+              "default": "",
+              "metadata": {
+                "label": "Prefetch Policy",
+                "description": "How many messages the broker sends to the consumer ahead of processing."
+              },
+              "state": {
+                "advanced": true,
+                "enabled": true,
+                "editable": true,
+                "optional": true
+              },
+              "source": {
+                "argument": {
+                  "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+                  "originalName": "prefetchPolicy"
+                },
+                "path": "prefetchPolicy"
+              }
+            },
+            "optimizeAcknowledgements": {
+              "key": "optimizeAcknowledgements",
+              "default": "false",
+              "metadata": {
+                "label": "Optimize Acknowledgements",
+                "description": "Acknowledge messages in batches for better throughput, at the cost of possible duplicate deliveries after a failure."
+              },
+              "widget": {
+                "widgetKind": "FLAG",
+                "selected": true,
+                "ballerinaType": "boolean"
+              },
+              "state": {
+                "advanced": true,
+                "enabled": true,
+                "editable": true,
+                "optional": true
+              },
+              "source": {
+                "argument": {
+                  "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+                  "originalName": "optimizeAcknowledgements"
+                },
+                "path": "optimizeAcknowledgements"
+              }
+            },
+            "setAlwaysSessionAsync": {
+              "key": "setAlwaysSessionAsync",
+              "default": "true",
+              "metadata": {
+                "label": "Always Session Async",
+                "description": "Deliver messages to sessions asynchronously, on a separate thread."
+              },
+              "widget": {
+                "widgetKind": "FLAG",
+                "selected": true,
+                "ballerinaType": "boolean"
+              },
+              "state": {
+                "advanced": true,
+                "enabled": true,
+                "editable": true,
+                "optional": true
+              },
+              "source": {
+                "argument": {
+                  "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+                  "originalName": "setAlwaysSessionAsync"
+                },
+                "path": "setAlwaysSessionAsync"
+              }
+            },
+            "properties": {
+              "key": "properties",
+              "default": "",
+              "metadata": {
+                "label": "Properties",
+                "description": "Additional ActiveMQ connection properties as key-value pairs, for example nonBlockingRedelivery. A dedicated field such as the client ID takes precedence over the same property in this map. Set the broker URL only in Broker URL, not as brokerURL here."
+              },
+              "state": {
+                "advanced": true,
+                "enabled": true,
+                "editable": true,
+                "optional": true
+              },
+              "source": {
+                "argument": {
+                  "kind": "LISTENER_PARAM_INCLUDED_DEFAULTABLE_FIELD",
+                  "originalName": "properties"
+                },
+                "path": "properties"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "serviceTypes": [
+    {
+      "target": "$service",
+      "metadata": {
+        "label": "ActiveMQ Classic Consumer",
+        "description": "Consumes messages from an ActiveMQ Classic queue or topic."
+      },
+      "state": {
+        "editable": false,
+        "enabled": true
+      },
+      "handlers": [
+        {
+          "target": "$service.onMessage",
+          "metadata": {
+            "label": "On Message",
+            "description": "Triggered when a message is received from the configured queue or topic."
+          },
+          "parameters": [
+            {
+              "target": "$service.onMessage.message",
+              "metadata": {
+                "label": "Message",
+                "description": "The message received from the queue or topic."
+              },
+              "fields": [
+                {
+                  "target": {
+                    "kind": "recordField",
+                    "owner": "message.parameter",
+                    "path": "type"
+                  },
+                  "metadata": {
+                    "label": "Parameter Type",
+                    "description": "The type of the parameter"
+                  },
+                  "state": {
+                    "enabled": true,
+                    "editable": true,
+                    "optional": true,
+                    "advanced": false
+                  },
+                  "key": "type",
+                  "default": "",
+                  "widget": {
+                    "widgetKind": "DATA_BINDING",
+                    "selected": true
+                  },
+                  "properties": {
+                    "payload": {
+                      "key": "payload",
+                      "default": "",
+                      "metadata": {
+                        "label": "Message Configuration",
+                        "description": "Define the shape of the message payload. A text message binds to string or xml, a map message to a map or a record of simple values, and a bytes message to byte[] or, parsed as JSON, to json or another type that isn't a string, xml, map or record. A record payload binds only from a map message, so receive JSON sent as text as a string."
+                      },
+                      "source": {
+                        "construct": {
+                          "kind": "PAYLOAD_TYPE_INCLUDED_RECORD"
+                        },
+                        "module": {
+                          "org": "ballerinax",
+                          "name": "activemq.classic"
+                        },
+                        "payload": {
+                          "boundType": "",
+                          "typeConstraint": "anydata",
+                          "defaultType": "classic:Message",
+                          "template": "{{type}}",
+                          "modifiers": {
+                            "field": "payload",
+                            "typeIdentifier": "ActiveMQMessage",
+                            "template": "{{type}}"
+                          }
+                        },
+                        "bindable": true,
+                        "bindingKind": "USER_SELECTED"
+                      },
+                      "state": {
+                        "enabled": true,
+                        "editable": true,
+                        "optional": false,
+                        "advanced": false
+                      },
+                      "widget": {
+                        "widgetKind": "PAYLOAD_TYPE",
+                        "selected": true,
+                        "formats": [
+                          {
+                            "supported": [
+                              "schema",
+                              "browse",
+                              "json",
+                              "xml"
+                            ],
+                            "defaultFormat": "json"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "target": {
+                    "kind": "recordField",
+                    "owner": "message.parameter",
+                    "path": "name"
+                  },
+                  "metadata": {
+                    "label": "message",
+                    "description": "The message received from the queue or topic."
+                  },
+                  "state": {
+                    "enabled": false,
+                    "editable": true,
+                    "optional": false,
+                    "advanced": false
+                  },
+                  "key": "name",
+                  "placeholder": "message",
+                  "default": "message"
+                }
+              ],
+              "source": {
+                "construct": {
+                  "kind": "FUNCTION_PARAM"
+                }
+              },
+              "state": {
+                "enabled": false,
+                "editable": true,
+                "optional": false,
+                "advanced": false,
+                "hidden": false
+              }
+            },
+            {
+              "target": "$service.onMessage.caller",
+              "metadata": {
+                "label": "Caller",
+                "description": "Caller used to settle messages: acknowledge in Client Acknowledge mode, or in Session Transacted mode inside a transaction block, where the block's commit settles it; commit or rollback in Session Transacted mode outside a transaction block."
+              },
+              "state": {
+                "advanced": true,
+                "enabled": false,
+                "editable": true,
+                "optional": true,
+                "hidden": false
+              },
+              "fields": [
+                {
+                  "target": {
+                    "kind": "recordField",
+                    "owner": "caller.parameter",
+                    "path": "type"
+                  },
+                  "metadata": {
+                    "label": "Include Caller",
+                    "description": "Tick to include the caller parameter in the handler signature."
+                  },
+                  "state": {
+                    "enabled": true,
+                    "editable": true,
+                    "optional": true,
+                    "advanced": false
+                  },
+                  "key": "type",
+                  "placeholder": "classic:Caller",
+                  "default": false
+                },
+                {
+                  "target": {
+                    "kind": "recordField",
+                    "owner": "caller.parameter",
+                    "path": "name"
+                  },
+                  "metadata": {
+                    "label": "caller",
+                    "description": "Caller used to settle messages."
+                  },
+                  "state": {
+                    "editable": false,
+                    "enabled": true,
+                    "optional": false,
+                    "advanced": false
+                  },
+                  "key": "name",
+                  "placeholder": "caller",
+                  "default": "caller"
+                }
+              ],
+              "source": {
+                "construct": {
+                  "kind": "FUNCTION_PARAM"
+                }
+              }
+            }
+          ],
+          "returnType": {
+            "target": "$service.onMessage.returns",
+            "metadata": {
+              "label": "Return Type",
+              "description": "The return type of the function."
+            },
+            "state": {
+              "editable": false,
+              "enabled": true,
+              "optional": true
+            },
+            "source": {
+              "construct": {
+                "kind": "FUNCTION_RETURN"
+              }
+            }
+          },
+          "source": {
+            "construct": {
+              "kind": "FUNCTION"
+            },
+            "argument": {
+              "originalName": "onMessage"
+            },
+            "module": {
+              "name": "classic"
+            }
+          },
+          "state": {
+            "enabled": true,
+            "editable": true,
+            "optional": false
+          },
+          "nameEditable": false,
+          "repeatable": "FALSE",
+          "canAddParameters": false
+        },
+        {
+          "target": "$service.onError",
+          "metadata": {
+            "label": "On Error",
+            "description": "Triggered when an error occurs while dispatching or processing a message.",
+            "addLabel": "Add On Error Handler"
+          },
+          "parameters": [
+            {
+              "target": "$service.onError.err",
+              "metadata": {
+                "label": "Error",
+                "description": "The error raised while dispatching or processing the message."
+              },
+              "state": {
+                "editable": false,
+                "enabled": true,
+                "optional": false,
+                "advanced": false,
+                "hidden": false
+              },
+              "fields": [
+                {
+                  "target": {
+                    "kind": "recordField",
+                    "owner": "err.parameter",
+                    "path": "type"
+                  },
+                  "metadata": {
+                    "label": "Parameter Type",
+                    "description": "The type of the parameter"
+                  },
+                  "state": {
+                    "editable": false,
+                    "enabled": true,
+                    "optional": true,
+                    "advanced": false
+                  },
+                  "key": "type",
+                  "placeholder": "classic:Error",
+                  "default": "classic:Error",
+                  "widget": {
+                    "widgetKind": "TYPE",
+                    "selected": true
+                  }
+                },
+                {
+                  "target": {
+                    "kind": "recordField",
+                    "owner": "err.parameter",
+                    "path": "name"
+                  },
+                  "metadata": {
+                    "label": "err",
+                    "description": "The error raised while dispatching or processing the message."
+                  },
+                  "state": {
+                    "enabled": true,
+                    "editable": true,
+                    "optional": false,
+                    "advanced": false
+                  },
+                  "key": "name",
+                  "placeholder": "err",
+                  "default": "err"
+                }
+              ],
+              "source": {
+                "construct": {
+                  "kind": "FUNCTION_PARAM"
+                }
+              }
+            }
+          ],
+          "returnType": {
+            "target": "$service.onError.returns",
+            "metadata": {
+              "label": "Return Type",
+              "description": "The return type of the function."
+            },
+            "state": {
+              "editable": false,
+              "enabled": true,
+              "optional": true
+            },
+            "source": {
+              "construct": {
+                "kind": "FUNCTION_RETURN"
+              }
+            }
+          },
+          "source": {
+            "construct": {
+              "kind": "FUNCTION"
+            },
+            "argument": {
+              "originalName": "onError"
+            },
+            "module": {
+              "name": "classic"
+            }
+          },
+          "state": {
+            "enabled": false,
+            "editable": true,
+            "optional": true
+          },
+          "nameEditable": false,
+          "repeatable": "FALSE",
+          "canAddParameters": false
+        }
+      ]
+    }
+  ],
+  "artifactInfo": {
+    "displayLabel": "ActiveMQ Classic Event Integration",
+    "icon": {
+      "lightPath": "icons/light.svg",
+      "darkPath": "icons/dark.svg",
+      "color": "#C12766"
+    },
+    "identifier": {
+      "separator": " - ",
+      "resolvers": [
+        {
+          "via": "annotationField",
+          "fields": [
+            "queueName",
+            "topicName"
+          ]
+        }
+      ]
+    }
+  },
+  "importPrefix": "classic"
+}
