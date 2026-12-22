@@ -412,14 +412,18 @@ function testItOnErrorReturningAnErrorKeepsTheServiceRunning() returns error? {
         queueName: "it.onerror.returns.error.queue"
     } service object {
         remote function onMessage(record {|*Message; string payload;|} message) returns error? {
-            lock {
-                afterReturnedOnErrorCount += 1;
+            if message.payload == "text" {
+                lock {
+                    afterReturnedOnErrorCount += 1;
+                }
             }
         }
 
         remote function onError(Error err) returns error? {
-            lock {
-                returnedOnErrorCount += 1;
+            if err.message().startsWith("Data binding failed") {
+                lock {
+                    returnedOnErrorCount += 1;
+                }
             }
             return error("onError failed too");
         }

@@ -246,6 +246,9 @@ isolated function testSvcWithTooManyParams() returns error? {
         queueName: "test-svc-onmessage-params"
     } service object {
         remote function onMessage(Message message, Caller caller, string extra) returns error? {
+            _ = message;
+            _ = caller;
+            _ = extra;
         }
     };
     Error? onMessageResult = activemqListener.attach(threeParams);
@@ -256,9 +259,12 @@ isolated function testSvcWithTooManyParams() returns error? {
         queueName: "test-svc-onerror-params"
     } service object {
         remote function onMessage(Message message) returns error? {
+            _ = message;
         }
 
         remote function onError(Error err, Error extra) returns error? {
+            _ = err.message();
+            _ = extra.message();
         }
     };
     Error? onErrorResult = activemqListener.attach(twoErrors);
@@ -274,6 +280,7 @@ isolated function testDetachServiceThatWasNeverAttached() returns error? {
         queueName: "test-svc-never-attached"
     } service object {
         remote function onMessage(Message message) returns error? {
+            _ = message;
         }
     };
     Error? result = activemqListener.detach(svc);

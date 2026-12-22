@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import ballerina/io;
 import ballerina/jballerina.java;
 import ballerina/test;
 
@@ -47,8 +48,29 @@ isolated function proxyUrl(int port) returns string => string `tcp://localhost:$
 isolated function failoverProxyUrl(int port, string options) returns string =>
     string `failover:(tcp://localhost:${port})?initialReconnectDelay=100&maxReconnectDelay=100${options}`;
 
-// Closing or stopping on a lost connection may fail; either way, the test checks what is left on the broker.
-isolated function ignoreFailure(Error? result) {
+type Closeable MessageConsumer|MessageProducer|Listener;
+
+// Runs `body` with a new proxy. Then closes what `body` added to `opened` and stops the proxy, also when `body` failed.
+function withProxy(function (int port, Closeable[] opened) returns error? body) returns error? {
+    int port = check startProxy(BROKER_PORT);
+    Closeable[] opened = [];
+    error? result = trap body(port, opened);
+    foreach Closeable item in opened {
+        Error? closed = ();
+        if item is Listener {
+            closed = item.gracefulStop();
+        } else if item is MessageConsumer {
+            closed = item->close();
+        } else if item is MessageProducer {
+            closed = item->close();
+        }
+        if closed is Error {
+            // Closing on a lost connection may fail. The tests check what is left on the broker instead.
+            io:println("Cleanup after a connection failure test: ", closed.message());
+        }
+    }
+    error? stopped = stopProxy(port);
+    return result is error ? result : stopped;
 }
 
 // Checked only when the run records metrics, so that the tests also pass without observability.
@@ -66,21 +88,22 @@ isolated function assertReconnectTimed(string errorType) {
 function testFailoverConsumerGetsUnacknowledgedMessageAgainAfterReconnect() returns error? {
     string queueName = "it.failure.failover.queue";
     check drainQueue(queueName);
-    int port = check startProxy(BROKER_PORT);
-    MessageConsumer consumer = check new (failoverProxyUrl(port, ""),
-        username = username, password = password, destination = {queueName}, ackMode = CLIENT_ACKNOWLEDGE);
-    check sendToQueue(BROKER_URL, queueName, "unacknowledged");
-    TextMessage? first = check consumer->receive(5000);
-    test:assertEquals(first?.payload, "unacknowledged");
+    check withProxy(function (int port, Closeable[] opened) returns error? {
+        MessageConsumer consumer = check new (failoverProxyUrl(port, ""),
+            username = username, password = password, destination = {queueName}, ackMode = CLIENT_ACKNOWLEDGE);
+        opened.push(consumer);
+        check sendToQueue(BROKER_URL, queueName, "unacknowledged");
+        TextMessage? first = check consumer->receive(5000);
+        test:assertEquals(first?.payload, "unacknowledged");
 
-    check cutConnections(port);
-    TextMessage? again = check consumer->receive(10000);
-    test:assertEquals(again?.payload, "unacknowledged", "the broker should deliver the message again");
-    if again is TextMessage {
-        check consumer->acknowledge(again);
-    }
-    check consumer->close();
-    check stopProxy(port);
+        check cutConnections(port);
+        TextMessage? again = check consumer->receive(10000);
+        test:assertEquals(again?.payload, "unacknowledged", "the broker should deliver the message again");
+        if again is TextMessage {
+            check consumer->acknowledge(again);
+        }
+        check consumer->close();
+    });
 
     test:assertEquals(check receiveTexts(queueName), [], "the acknowledge after the reconnect should settle it");
     assertReconnectTimed("none");
@@ -90,19 +113,21 @@ function testFailoverConsumerGetsUnacknowledgedMessageAgainAfterReconnect() retu
     groups: ["integration", "connection-failure"]
 }
 function testSendFailsOnceFailoverGivesUp() returns error? {
-    int port = check startProxy(BROKER_PORT);
-    MessageProducer producer = check new (failoverProxyUrl(port, "&maxReconnectAttempts=2"),
-        username = username, password = password);
-    check producer->send("before the failure", {queueName: "it.failure.giveup.queue"});
+    check withProxy(function (int port, Closeable[] opened) returns error? {
+        MessageProducer producer = check new (failoverProxyUrl(port, "&maxReconnectAttempts=2"),
+            username = username, password = password);
+        opened.push(producer);
+        check producer->send("before the failure", {queueName: "it.failure.giveup.queue"});
 
-    check stopProxy(port);
-    Error? result = producer->send("after the failure", {queueName: "it.failure.giveup.queue"});
-    test:assertTrue(result is Error, "a send should fail once the failover has used up its attempts");
-    assertReconnectTimed("_OTHER");
-    Error? closed = producer->close();
-    if closed is Error {
-        test:assertTrue(closed.message().startsWith("Failed to close producer"), closed.message());
-    }
+        check stopProxy(port);
+        Error? result = producer->send("after the failure", {queueName: "it.failure.giveup.queue"});
+        test:assertTrue(result is Error, "a send should fail once the failover has used up its attempts");
+        assertReconnectTimed("_OTHER");
+        Error? closed = producer->close();
+        if closed is Error {
+            test:assertTrue(closed.message().startsWith("Failed to close producer"), closed.message());
+        }
+    });
     check drainQueue("it.failure.giveup.queue");
 }
 
@@ -112,20 +137,20 @@ function testSendFailsOnceFailoverGivesUp() returns error? {
 function testConsumerCommitFailsOnLostConnection() returns error? {
     string queueName = "it.failure.commit.queue";
     check drainQueue(queueName);
-    int port = check startProxy(BROKER_PORT);
-    MessageConsumer consumer = check new (proxyUrl(port),
-        username = username, password = password, destination = {queueName}, ackMode = SESSION_TRANSACTED);
-    check sendToQueue(BROKER_URL, queueName, "not committed");
-    TextMessage? received = check consumer->receive(5000);
-    test:assertEquals(received?.payload, "not committed");
+    check withProxy(function (int port, Closeable[] opened) returns error? {
+        MessageConsumer consumer = check new (proxyUrl(port),
+            username = username, password = password, destination = {queueName}, ackMode = SESSION_TRANSACTED);
+        opened.push(consumer);
+        check sendToQueue(BROKER_URL, queueName, "not committed");
+        TextMessage? received = check consumer->receive(5000);
+        test:assertEquals(received?.payload, "not committed");
 
-    check stopProxy(port);
-    Error? committed = consumer->'commit();
-    test:assertTrue(committed is Error, "a commit the broker didn't get should fail");
-    Error? rolledBack = consumer->'rollback();
-    test:assertTrue(rolledBack is Error, "a rollback should fail on the lost connection too");
-    Error? closed = consumer->close();
-    ignoreFailure(closed);
+        check stopProxy(port);
+        Error? committed = consumer->'commit();
+        test:assertTrue(committed is Error, "a commit the broker didn't get should fail");
+        Error? rolledBack = consumer->'rollback();
+        test:assertTrue(rolledBack is Error, "a rollback should fail on the lost connection too");
+    });
 
     test:assertEquals(check receiveTexts(queueName), ["not committed"], "the message should stay on the queue");
 }
@@ -136,30 +161,36 @@ function testConsumerCommitFailsOnLostConnection() returns error? {
 function testTransactionBlockFailsOnLostConnection() returns error? {
     string queueName = "it.failure.block.queue";
     check drainQueue(queueName);
-    int port = check startProxy(BROKER_PORT);
-    MessageConsumer consumer = check new (proxyUrl(port),
-        username = username, password = password, destination = {queueName}, ackMode = SESSION_TRANSACTED);
-    check sendToQueue(BROKER_URL, queueName, "not committed");
+    check withProxy(function (int port, Closeable[] opened) returns error? {
+        MessageConsumer consumer = check new (proxyUrl(port),
+            username = username, password = password, destination = {queueName}, ackMode = SESSION_TRANSACTED);
+        opened.push(consumer);
+        check sendToQueue(BROKER_URL, queueName, "not committed");
 
-    error? result = ();
-    do {
-        transaction {
-            TextMessage? received = check consumer->receive(5000);
-            test:assertEquals(received?.payload, "not committed");
-            check stopProxy(port);
-            check commit;
+        boolean commitReached = false;
+        error? result = ();
+        do {
+            transaction {
+                TextMessage? received = check consumer->receive(5000);
+                test:assertEquals(received?.payload, "not committed");
+                check stopProxy(port);
+                commitReached = true;
+                check commit;
+            }
+        } on fail error e {
+            result = e;
         }
-    } on fail error e {
-        result = e;
-    }
-    test:assertTrue(result is error, "the block should fail when its session can't commit");
-    Error? closed = consumer->close();
-    ignoreFailure(closed);
+        if !commitReached {
+            return result;
+        }
+        test:assertTrue(result is error, "the block should fail when its session can't commit");
+    });
 
     test:assertEquals(check receiveTexts(queueName), ["not committed"], "the message should stay on the queue");
 }
 
 isolated int lostAckPort = 0;
+isolated boolean lostAckReached = false;
 isolated string? lostAckOnError = ();
 
 @test:Config {
@@ -168,10 +199,6 @@ isolated string? lostAckOnError = ();
 function testMessageIsKeptWhenConnectionIsLostBeforeAcknowledge() returns error? {
     string queueName = "it.failure.caller.ack.queue";
     check drainQueue(queueName);
-    int port = check startProxy(BROKER_PORT);
-    lock {
-        lostAckPort = port;
-    }
     Service svc = @ServiceConfig {
         queueName: "it.failure.caller.ack.queue",
         sessionAckMode: CLIENT_ACKNOWLEDGE
@@ -179,6 +206,9 @@ function testMessageIsKeptWhenConnectionIsLostBeforeAcknowledge() returns error?
         remote function onMessage(Message message, Caller caller) returns error? {
             lock {
                 check stopProxy(lostAckPort);
+            }
+            lock {
+                lostAckReached = true;
             }
             // This may succeed: ActiveMQ can have dropped what the session received by now, and then it has nothing to
             // acknowledge. The broker keeps the message either way.
@@ -192,19 +222,25 @@ function testMessageIsKeptWhenConnectionIsLostBeforeAcknowledge() returns error?
             }
         }
     };
-    Listener lostListener = check new (proxyUrl(port), username = username, password = password);
-    check lostListener.attach(svc);
-    check lostListener.'start();
-    check sendToQueue(BROKER_URL, queueName, "not acknowledged");
-
-    boolean reported = waitUntil(isolated function () returns boolean {
+    check withProxy(function (int port, Closeable[] opened) returns error? {
         lock {
-            return lostAckOnError !is ();
+            lostAckPort = port;
         }
+        Listener lostListener = check new (proxyUrl(port), username = username, password = password);
+        opened.push(lostListener);
+        check lostListener.attach(svc);
+        check lostListener.'start();
+        check sendToQueue(BROKER_URL, queueName, "not acknowledged");
+        test:assertTrue(waitUntil(isolated function () returns boolean {
+            lock {
+                return lostAckOnError !is ();
+            }
+        }), "the error onMessage returns should reach onError");
     });
-    ignoreFailure(lostListener.gracefulStop());
 
-    test:assertTrue(reported, "the error onMessage returns should reach onError");
+    lock {
+        test:assertTrue(lostAckReached, "the connection should be lost before the acknowledge");
+    }
     test:assertEquals(check receiveTexts(queueName), ["not acknowledged"], "the message should stay on the queue");
 }
 
@@ -219,10 +255,6 @@ isolated string? lostCommitOnError = ();
 function testCallerCommitFailsOnLostConnection() returns error? {
     string queueName = "it.failure.caller.commit.queue";
     check drainQueue(queueName);
-    int port = check startProxy(BROKER_PORT);
-    lock {
-        lostCommitPort = port;
-    }
     Service svc = @ServiceConfig {
         queueName: "it.failure.caller.commit.queue",
         sessionAckMode: SESSION_TRANSACTED
@@ -231,6 +263,7 @@ function testCallerCommitFailsOnLostConnection() returns error? {
             lock {
                 check stopProxy(lostCommitPort);
             }
+            _ = message;
             Error? committed = caller->'commit();
             Error? rolledBack = caller->'rollback();
             lock {
@@ -248,19 +281,22 @@ function testCallerCommitFailsOnLostConnection() returns error? {
             }
         }
     };
-    Listener lostListener = check new (proxyUrl(port), username = username, password = password);
-    check lostListener.attach(svc);
-    check lostListener.'start();
-    check sendToQueue(BROKER_URL, queueName, "not committed");
-
-    boolean reported = waitUntil(isolated function () returns boolean {
+    check withProxy(function (int port, Closeable[] opened) returns error? {
         lock {
-            return lostCommitOnError !is ();
+            lostCommitPort = port;
         }
+        Listener lostListener = check new (proxyUrl(port), username = username, password = password);
+        opened.push(lostListener);
+        check lostListener.attach(svc);
+        check lostListener.'start();
+        check sendToQueue(BROKER_URL, queueName, "not committed");
+        test:assertTrue(waitUntil(isolated function () returns boolean {
+            lock {
+                return lostCommitOnError !is ();
+            }
+        }), "the error onMessage returns should reach onError");
     });
-    ignoreFailure(lostListener.gracefulStop());
 
-    test:assertTrue(reported, "the error onMessage returns should reach onError");
     lock {
         test:assertTrue((lostCommitError ?: "").startsWith("Error while committing the transaction"),
                 lostCommitError ?: "the commit should fail");
@@ -281,6 +317,7 @@ function testCallerAndConsumerAcknowledgeEachOthersMessages() returns error? {
     check drainQueue("it.crossack.listener.queue");
     check drainQueue("it.crossack.consumer.queue");
     check sendToQueue(BROKER_URL, "it.crossack.consumer.queue", "pulled");
+    check sendToQueue(BROKER_URL, "it.crossack.listener.queue", "delivered");
     Service svc = @ServiceConfig {
         queueName: "it.crossack.listener.queue",
         sessionAckMode: CLIENT_ACKNOWLEDGE
@@ -288,21 +325,26 @@ function testCallerAndConsumerAcknowledgeEachOthersMessages() returns error? {
         remote function onMessage(Message message, Caller caller) returns error? {
             MessageConsumer consumer = check new (BROKER_URL,
                 destination = {queueName: "it.crossack.consumer.queue"}, ackMode = CLIENT_ACKNOWLEDGE);
-            Message? pulled = check consumer->receive(5000);
-            if pulled is () {
-                return error("nothing was pulled");
+            string result = "acknowledged";
+            do {
+                Message? pulled = check consumer->receive(5000);
+                if pulled is Message {
+                    check caller->acknowledge(pulled);
+                    check consumer->acknowledge(message);
+                } else {
+                    result = "nothing was pulled";
+                }
+            } on fail error e {
+                result = e.message();
             }
-            Error? byCaller = caller->acknowledge(pulled);
-            Error? byConsumer = consumer->acknowledge(message);
-            check consumer->close();
+            Error? closed = consumer->close();
             lock {
-                crossAckResult = byCaller is Error ? byCaller.message()
-                    : byConsumer is Error ? byConsumer.message() : "acknowledged";
+                crossAckResult = result;
             }
+            return closed;
         }
     };
     Listener crossListener = check startService(svc);
-    check sendToQueue(BROKER_URL, "it.crossack.listener.queue", "delivered");
     check stopWhen(crossListener, isolated function () returns boolean {
         lock {
             return crossAckResult !is ();

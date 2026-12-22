@@ -85,26 +85,46 @@ public final class TestBrokerProxy {
     public static void stopProxy(long port) throws IOException, InterruptedException {
         TestBrokerProxy proxy = PROXIES.remove(port);
         if (proxy != null) {
-            proxy.server.close();
-            proxy.cut();
+            try {
+                proxy.server.close();
+                proxy.cut();
+            } finally {
+                proxy.links.forEach(Link::close);
+            }
         }
     }
 
     private void accept() {
         while (!server.isClosed()) {
             try {
-                Socket client = server.accept();
-                Link link = new Link(client, new Socket(InetAddress.getLoopbackAddress(), brokerPort));
+                Link link = connectToBroker(server.accept());
                 links.add(link);
                 Thread.startVirtualThread(() -> forwardToBroker(link));
                 Thread.startVirtualThread(() -> forwardToClient(link));
                 if (server.isClosed()) {
                     // Accepted while the proxy was being stopped, which may have missed it.
-                    link.broker().close();
+                    link.close();
                 }
             } catch (IOException e) {
                 // The proxy was stopped, or the broker refused the connection.
             }
+        }
+    }
+
+    private Link connectToBroker(Socket client) throws IOException {
+        try {
+            return new Link(client, new Socket(InetAddress.getLoopbackAddress(), brokerPort));
+        } catch (IOException e) {
+            closeQuietly(client);
+            throw e;
+        }
+    }
+
+    private static void closeQuietly(Socket socket) {
+        try {
+            socket.close();
+        } catch (IOException e) {
+            // Nothing more to do for this socket.
         }
     }
 
@@ -165,6 +185,11 @@ public final class TestBrokerProxy {
 
         Link(Socket client, Socket broker) {
             this(client, broker, new CountDownLatch(1));
+        }
+
+        void close() {
+            closeQuietly(broker);
+            closeQuietly(client);
         }
     }
 }
