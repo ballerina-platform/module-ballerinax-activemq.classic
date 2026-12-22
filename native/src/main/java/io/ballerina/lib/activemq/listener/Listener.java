@@ -18,8 +18,12 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.lib.activemq.LoggingExceptionListener;
+import io.ballerina.lib.activemq.observability.ActiveMQConnectionObserver;
+import io.ballerina.lib.activemq.observability.ActiveMQObservabilityConstants;
+import io.ballerina.lib.activemq.util.ConnectionConfig;
+import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
 import io.ballerina.runtime.api.Environment;
-import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
@@ -31,28 +35,18 @@ import jakarta.jms.Session;
 import jakarta.jms.Topic;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.ActiveMQMessageConsumer;
-import org.apache.activemq.ActiveMQPrefetchPolicy;
-import org.apache.activemq.ActiveMQSslConnectionFactory;
-import org.apache.activemq.RedeliveryPolicy;
 
-import java.security.SecureRandom;
+import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.Properties;
-
-import javax.net.ssl.KeyManager;
-import javax.net.ssl.TrustManager;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
-import static io.ballerina.lib.activemq.util.ActiveMQConstants.CERT;
-import static io.ballerina.lib.activemq.util.ActiveMQConstants.KEY;
-import static io.ballerina.lib.activemq.util.ActiveMQConstants.PROPERTIES;
-import static io.ballerina.lib.activemq.util.ActiveMQConstants.QUERY_PARAM_EXCLUSIVE_CONSUMER;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.EXCLUSIVE_CONSUMER_OPTION;
 import static io.ballerina.lib.activemq.util.CommonUtils.createError;
 import static io.ballerina.lib.activemq.util.CommonUtils.getAcknowledgementMode;
-import static io.ballerina.lib.activemq.util.SslUtils.getKeyManagers;
-import static io.ballerina.lib.activemq.util.SslUtils.getTrustmanagers;
 
 /**
  * Native implementation of the Ballerina ActiveMQ Listener. This class manages JMS connections,
@@ -61,16 +55,15 @@ import static io.ballerina.lib.activemq.util.SslUtils.getTrustmanagers;
  * @since 0.1.0
  */
 public final class Listener {
-    // Native data keys for storing JMS objects in Ballerina listener object
     static final String NATIVE_CONNECTION = "native.connection";
     static final String NATIVE_SERVICE_LIST = "native.service.list";
+    private static final PrintStream ERR_OUT = System.err;
     static final String NATIVE_SERVICE = "native.service";
     static final String NATIVE_RECEIVER = "native.receiver";
     static final String LISTENER_STARTED = "listener.started";
     static final String DURABLE = "DURABLE";
 
     private Listener() {
-        // Utility class - prevent instantiation
     }
 
     /**
@@ -81,56 +74,27 @@ public final class Listener {
      * @param configurations  the connection configurations
      * @return null on success, BError on failure
      */
-    @SuppressWarnings("unchecked")
     public static Object init(BObject bListener, BString url, BMap<BString, Object> configurations) {
+        Connection connection = null;
         try {
-            String brokerURL = url.getValue();
             ConnectionConfig config = new ConnectionConfig(configurations);
-            ActiveMQConnectionFactory factory;
+            ActiveMQConnectionFactory factory = ConnectionFactoryUtils.createConnectionFactory(
+                    url.getValue(), config);
 
-            // Configure SSL/TLS connection factory if secure socket configuration is provided
-            if (Objects.nonNull(config.secureSocket())) {
-                ActiveMQSslConnectionFactory sslFactory = new ActiveMQSslConnectionFactory(brokerURL);
-                BMap<BString, Object> secureSocket = config.secureSocket();
-                Object bCert = secureSocket.get(CERT);
-                BMap<BString, BString> keyRecord = (BMap<BString, BString>) secureSocket.getMapValue(KEY);
-                // Create KeyManagers and TrustManagers
-                KeyManager[] keyManagers = getKeyManagers(keyRecord);
-                TrustManager[] trustManagers = getTrustmanagers(bCert);
-                sslFactory.setKeyAndTrustManagers(keyManagers, trustManagers, new SecureRandom());
-                factory = sslFactory;
-            } else {
-                factory = new ActiveMQConnectionFactory(brokerURL);
-            }
-
-            String username = config.username();
-            String password = config.password();
-            if ((username != null && password == null) || (username == null && password != null)) {
-                throw new IllegalArgumentException(
-                        "Username and password must both be provided or both be omitted for anonymous access"
-                );
-            }
-            if (username != null) {
-                factory.setUserName(config.username());
-                factory.setPassword(config.password());
-            }
-            factory.setClientID(config.clientId());
-
-            factory.setOptimizeAcknowledge(config.optimizeAcknowledgements());
-            factory.setAlwaysSessionAsync(config.setAlwaysSessionAsync());
-
-            if (config.prefetchPolicyConfig() != null) {
-                factory.setPrefetchPolicy(generatePrefetchPolicy(config.prefetchPolicyConfig()));
-            }
-            if (config.redeliveryPolicyConfig() != null) {
-                factory.setRedeliveryPolicy(generateRedeliveryPolicy(config.redeliveryPolicyConfig()));
-            }
-            factory.setProperties(generateConnectionProperties(configurations));
-
-            Connection connection = factory.createConnection();
+            connection = factory.createConnection();
+            ActiveMQConnectionObserver.connectionCreated(connection, ActiveMQObservabilityConstants.TYPE_LISTENER);
+            connection.setExceptionListener(new LoggingExceptionListener());
             bListener.addNativeData(NATIVE_CONNECTION, connection);
-            bListener.addNativeData(NATIVE_SERVICE_LIST, new ArrayList<BObject>());
+            // Synchronized: services can be attached, detached and stopped from different strands.
+            bListener.addNativeData(NATIVE_SERVICE_LIST, Collections.synchronizedList(new ArrayList<BObject>()));
         } catch (Exception e) {
+            if (connection != null) {
+                try {
+                    connection.close();
+                } catch (JMSException closeError) {
+                    e.addSuppressed(closeError);
+                }
+            }
             return createError(ACTIVEMQ_ERROR, String.format("Failed to initialize listener: %s", e.getMessage()), e);
         }
         return null;
@@ -148,44 +112,111 @@ public final class Listener {
      */
     public static Object attach(Environment env, BObject bListener, BObject bService, Object name) {
         Connection connection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        Object started = bListener.getNativeData(LISTENER_STARTED);
+        Session session = null;
+        MessageConsumer consumer = null;
+        AtomicBoolean cleanupPerformed = new AtomicBoolean();
         try {
             Service.validateService(bService);
             Service nativeService = new Service(bService);
             ServiceConfig svcConfig = nativeService.getServiceConfig();
 
-            int sessionAckMode = getAcknowledgementMode(svcConfig.ackMode());
-            Session session = connection.createSession(sessionAckMode);
-            MessageConsumer consumer = getConsumer(session, svcConfig);
-
-            MessageDispatcher messageDispatcher = new MessageDispatcher(env.getRuntime(), nativeService, session);
-            MessageReceiver receiver = new MessageReceiver(
-                    session, consumer, messageDispatcher, svcConfig.pollingInterval(), svcConfig.receiveTimeout());
-            bService.addNativeData(NATIVE_SERVICE, nativeService);
-            bService.addNativeData(NATIVE_RECEIVER, receiver);
-            List<BObject> serviceList = getBServices(bListener);
-            serviceList.add(bService);
-            if (Objects.nonNull(started) && ((Boolean) started)) {
-                receiver.consume();
+            if ((svcConfig instanceof QueueConfig queueConfig && queueConfig.queueName().isEmpty())
+                    || (svcConfig instanceof TopicConfig topicConfig && topicConfig.topicName().isEmpty())) {
+                throw new IllegalArgumentException("Invalid destination name: a non-empty name is required");
             }
-        } catch (BError | JMSException e) {
+
+            int sessionAckMode = getAcknowledgementMode(svcConfig.ackMode());
+            // ActiveMQ doesn't keep the messages a topic consumer has received in DUPS_OK_ACKNOWLEDGE mode, so it
+            // can't redeliver one that onMessage fails on, and the message is lost. Such a session acknowledges each
+            // message instead, as in AUTO_ACKNOWLEDGE, so that a failed one is redelivered and dead-lettered.
+            if (sessionAckMode == Session.DUPS_OK_ACKNOWLEDGE && svcConfig instanceof TopicConfig) {
+                sessionAckMode = Session.AUTO_ACKNOWLEDGE;
+            }
+            session = connection.createSession(sessionAckMode);
+            consumer = getConsumer(session, svcConfig);
+
+            MessageDispatcher messageDispatcher = new MessageDispatcher(env.getRuntime(), nativeService, connection,
+                    session, consumer, sessionAckMode == Session.SESSION_TRANSACTED);
+            MessageReceiver receiver = new MessageReceiver(session, consumer, messageDispatcher);
+            messageDispatcher.setReceiver(receiver);
+            List<BObject> services = getBServices(bListener);
+            // Under the list's lock, so that start() either has this service in its copy or this sees it started.
+            synchronized (services) {
+                boolean started = Boolean.TRUE.equals(bListener.getNativeData(LISTENER_STARTED));
+                completeAttachment(started, receiver, consumer, session, () -> {
+                    bService.addNativeData(NATIVE_SERVICE, nativeService);
+                    bService.addNativeData(NATIVE_RECEIVER, receiver);
+                    services.add(bService);
+                }, () -> cleanupPerformed.set(true));
+            }
+        } catch (JMSException | RuntimeException e) {
+            if (!cleanupPerformed.get()) {
+                closeAttachResources(consumer, session, e);
+            }
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
             return createError(ACTIVEMQ_ERROR, String.format("Failed to attach service to listener: %s", errorMsg), e);
         }
         return null;
     }
 
+    static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer, Session session,
+                                   Runnable publish) throws JMSException {
+        completeAttachment(started, receiver, consumer, session, publish, () -> {
+        });
+    }
+
+    private static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer,
+                                           Session session, Runnable publish, Runnable cleanupMarker)
+            throws JMSException {
+        try {
+            if (started) {
+                receiver.consume();
+            }
+            publish.run();
+        } catch (JMSException | RuntimeException e) {
+            closeAttachResources(consumer, session, e);
+            cleanupMarker.run();
+            throw e;
+        }
+    }
+
+    private static void closeAttachResources(MessageConsumer consumer, Session session, Throwable cause) {
+        if (consumer != null) {
+            try {
+                consumer.close();
+            } catch (JMSException e) {
+                cause.addSuppressed(e);
+            }
+        }
+        if (session != null) {
+            try {
+                session.close();
+            } catch (JMSException e) {
+                cause.addSuppressed(e);
+            }
+        }
+    }
+
     /**
-     * Detaches a Ballerina service from the listener by stopping its message receiver.
+     * Detaches a Ballerina service from the listener by stopping its message receiver and
+     * removing it from the listener's bookkeeping. The service gets no new messages, a message in
+     * progress completes, and undelivered messages are returned to the broker for a queue or durable
+     * subscription (a non-durable topic subscription ends, so they aren't kept).
      *
-     * @param bService  the Ballerina service to detach
+     * @param bListener  the Ballerina listener
+     * @param bService   the Ballerina service to detach
      * @return null on success, BError on failure
      */
-    public static Object detach(BObject bService) {
+    public static Object detach(BObject bListener, BObject bService) {
         Object receiver = bService.getNativeData(NATIVE_RECEIVER);
         try {
             if (Objects.isNull(receiver)) {
                 return createError(ACTIVEMQ_ERROR, "Could not find the native ActiveMQ message receiver");
+            }
+            // The receiver belongs to the listener the service is attached to, which may be another one.
+            if (!getBServices(bListener).contains(bService)) {
+                return createError(ACTIVEMQ_ERROR, "Failed to detach a service from the listener: the service "
+                        + "isn't attached to this listener");
             }
             ((MessageReceiver) receiver).stop();
         } catch (Exception e) {
@@ -193,6 +224,9 @@ public final class Listener {
             return createError(ACTIVEMQ_ERROR,
                     String.format("Failed to detach a service from the listener: %s", errorMsg), e);
         }
+        getBServices(bListener).remove(bService);
+        bService.addNativeData(NATIVE_SERVICE, null);
+        bService.addNativeData(NATIVE_RECEIVER, null);
         return null;
     }
 
@@ -205,14 +239,20 @@ public final class Listener {
      */
     public static Object start(BObject bListener) {
         Connection connection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = getBServices(bListener);
         try {
             connection.start();
-            for (BObject bService: bServices) {
-                MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
+            ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_LISTENER);
+            List<MessageReceiver> receivers;
+            List<BObject> services = getBServices(bListener);
+            synchronized (services) {
+                // Marked started together with the copy, so that an attach either is in the copy or sees the listener
+                // started and consumes by itself.
+                bListener.addNativeData(LISTENER_STARTED, Boolean.TRUE);
+                receivers = receiversOf(services);
+            }
+            for (MessageReceiver receiver : receivers) {
                 receiver.consume();
             }
-            bListener.addNativeData(LISTENER_STARTED, Boolean.TRUE);
         } catch (JMSException e) {
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
             return createError(ACTIVEMQ_ERROR,
@@ -223,55 +263,93 @@ public final class Listener {
 
     /**
      * Gracefully stops the ActiveMQ listener. Stops all message receivers first, then stops and
-     * closes the JMS connection, allowing in-flight messages to complete processing.
+     * closes the JMS connection. Services get no new messages, messages in progress complete, and
+     * undelivered messages are returned to the broker for queues and durable subscriptions
+     * (non-durable topic subscriptions end, so they aren't kept). Called from a service's
+     * {@code onMessage}, it returns at once, and the connection is stopped and closed once that
+     * {@code onMessage} has returned.
      *
      * @param bListener  the Ballerina listener object
      * @return null on success, BError on failure
      */
     public static Object gracefulStop(BObject bListener) {
-        Connection nativeConnection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = getBServices(bListener);
-        try {
-            for (BObject bService: bServices) {
-                MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
-                receiver.stop();
-            }
-            nativeConnection.stop();
-            nativeConnection.close();
-        } catch (Exception e) {
-            String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
-            return createError(ACTIVEMQ_ERROR,
-                    String.format(
-                            "Error occurred while gracefully stopping the Ballerina ActiveMQ listener: %s", errorMsg),
-                    e);
-        }
-        return null;
+        return stopListener(bListener, "gracefully stopping");
     }
 
     /**
      * Immediately stops the ActiveMQ listener. Stops all message receivers, then stops and closes
-     * the JMS connection. In-flight messages may not complete processing.
+     * the JMS connection. This currently behaves the same as {@link #gracefulStop(BObject)}: messages
+     * in progress complete, and undelivered messages are returned to the broker for queues and durable
+     * subscriptions (non-durable topic subscriptions end, so they aren't kept).
      *
      * @param bListener  the Ballerina listener object
      * @return null on success, BError on failure
      */
     public static Object immediateStop(BObject bListener) {
+        return stopListener(bListener, "immediately stopping");
+    }
+
+    // Stops every receiver, then stops and closes the connection. A receiver stopped from its own delivery closes
+    // only once that delivery returns, and closing the connection before it would race with that close, so the
+    // connection is then closed in the background after it.
+    private static Object stopListener(BObject bListener, String action) {
         Connection nativeConnection = (Connection) bListener.getNativeData(NATIVE_CONNECTION);
-        List<BObject> bServices = getBServices(bListener);
+        List<MessageReceiver> closingLater = new ArrayList<>();
+        boolean closesNow = true;
         try {
-            for (BObject bService: bServices) {
-                MessageReceiver receiver = (MessageReceiver) bService.getNativeData(NATIVE_RECEIVER);
-                receiver.stop();
+            List<BObject> services = getBServices(bListener);
+            List<MessageReceiver> receivers;
+            synchronized (services) {
+                receivers = receiversOf(services);
+            }
+            for (MessageReceiver receiver : receivers) {
+                if (receiver.stop()) {
+                    closingLater.add(receiver);
+                }
+            }
+            // A service that detached itself earlier in this delivery is no longer in the list, but its close still
+            // waits for the delivery, so the connection must stay open until then too.
+            MessageReceiver delivering = MessageReceiver.currentDelivery();
+            if (delivering != null && delivering.usesConnection(nativeConnection)
+                    && !closingLater.contains(delivering) && delivering.stop()) {
+                closingLater.add(delivering);
+            }
+            if (!closingLater.isEmpty()) {
+                closesNow = false;
+                closeAfter(closingLater, nativeConnection, action);
+                return null;
             }
             nativeConnection.stop();
             nativeConnection.close();
         } catch (Exception e) {
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
             return createError(ACTIVEMQ_ERROR,
-                    String.format("Error occurred while immediately stopping the Ballerina ActiveMQ listener: %s",
-                            errorMsg), e);
+                    String.format("Error occurred while %s the Ballerina ActiveMQ listener: %s", action, errorMsg), e);
+        } finally {
+            if (closesNow) {
+                ActiveMQConnectionObserver.connectionClosed(nativeConnection);
+            }
         }
         return null;
+    }
+
+    // Stops and closes the connection once the receivers have closed. Nothing waits for it, so a failure is printed.
+    private static void closeAfter(List<MessageReceiver> receivers, Connection connection, String action) {
+        Thread stopping = new Thread(() -> {
+            try {
+                for (MessageReceiver receiver : receivers) {
+                    receiver.awaitClosed();
+                }
+                connection.stop();
+                connection.close();
+            } catch (Exception e) {
+                ERR_OUT.println(String.format("Error occurred while %s the Ballerina ActiveMQ listener: %s", action,
+                        e.getMessage()));
+            } finally {
+                ActiveMQConnectionObserver.connectionClosed(connection);
+            }
+        }, "activemq-listener-stopper");
+        stopping.start();
     }
 
     /**
@@ -288,7 +366,7 @@ public final class Listener {
         if (svcConfig instanceof QueueConfig queueConfig) {
             String queueName = queueConfig.queueName();
             if (queueConfig.exclusive()) {
-                queueName = queueName + QUERY_PARAM_EXCLUSIVE_CONSUMER;
+                queueName = withDestinationOption(queueName, EXCLUSIVE_CONSUMER_OPTION);
             }
             Queue queue = session.createQueue(queueName);
             baseConsumer = session.createConsumer(queue, queueConfig.messageSelector());
@@ -296,7 +374,7 @@ public final class Listener {
             TopicConfig topicConfig = (TopicConfig) svcConfig;
             String topicName = topicConfig.topicName();
             if (topicConfig.exclusive()) {
-                topicName = topicName + QUERY_PARAM_EXCLUSIVE_CONSUMER;
+                topicName = withDestinationOption(topicName, EXCLUSIVE_CONSUMER_OPTION);
             }
             Topic topic = session.createTopic(topicName);
             if (topicConfig.consumerType().equals(DURABLE)) {
@@ -308,63 +386,63 @@ public final class Listener {
         }
         ActiveMQMessageConsumer consumer = (ActiveMQMessageConsumer) baseConsumer;
         if (svcConfig.redeliveryPolicyConfig() != null) {
-            consumer.setRedeliveryPolicy(generateRedeliveryPolicy(svcConfig.redeliveryPolicyConfig()));
+            consumer.setRedeliveryPolicy(ConnectionFactoryUtils.buildRedeliveryPolicy(
+                    svcConfig.redeliveryPolicyConfig()));
         }
         return consumer;
     }
 
-    /**
-     * Generates an ActiveMQ prefetch policy from the configuration.
-     *
-     * @param prefetchPolicyConfig  the prefetch policy configuration
-     * @return the configured ActiveMQ prefetch policy
-     */
-    private static ActiveMQPrefetchPolicy generatePrefetchPolicy(
-            PrefetchPolicyConfig prefetchPolicyConfig) {
-        ActiveMQPrefetchPolicy prefetchPolicy = new ActiveMQPrefetchPolicy();
-        prefetchPolicy.setQueuePrefetch(prefetchPolicyConfig.queuePrefetchSize());
-        prefetchPolicy.setTopicPrefetch(prefetchPolicyConfig.topicPrefetchSize());
-        prefetchPolicy.setDurableTopicPrefetch(prefetchPolicyConfig.durableTopicPrefetchSize());
-        prefetchPolicy.setOptimizeDurableTopicPrefetch(prefetchPolicyConfig.optimizeDurableTopicPrefetchSize());
-        return prefetchPolicy;
-    }
-
-    /**
-     * Generates an ActiveMQ redelivery policy from the configuration.
-     *
-     * @param redeliveryPolicyConfig  the redelivery policy configuration
-     * @return the configured ActiveMQ redelivery policy
-     */
-    private static RedeliveryPolicy generateRedeliveryPolicy(
-            RedeliveryPolicyConfig redeliveryPolicyConfig) {
-        RedeliveryPolicy redeliveryPolicy = new RedeliveryPolicy();
-        redeliveryPolicy.setCollisionAvoidancePercent(redeliveryPolicyConfig.collisionAvoidancePercent());
-        redeliveryPolicy.setMaximumRedeliveries(redeliveryPolicyConfig.maximumRedeliveries());
-        redeliveryPolicy.setMaximumRedeliveryDelay(redeliveryPolicyConfig.maximumRedeliveryDelay());
-        redeliveryPolicy.setInitialRedeliveryDelay(redeliveryPolicyConfig.initialRedeliveryDelay());
-        redeliveryPolicy.setUseCollisionAvoidance(redeliveryPolicyConfig.useCollisionAvoidance());
-        redeliveryPolicy.setUseExponentialBackOff(redeliveryPolicyConfig.useExponentialBackOff());
-        redeliveryPolicy.setBackOffMultiplier(redeliveryPolicyConfig.backOffMultiplier());
-        redeliveryPolicy.setRedeliveryDelay(redeliveryPolicyConfig.redeliveryDelay());
-        redeliveryPolicy.setPreDispatchCheck(redeliveryPolicyConfig.preDispatchCheck());
-        return redeliveryPolicy;
-    }
-
-    /**
-     * Generates Java Properties from Ballerina connection configuration map.
-     *
-     * @param connectionConfigs  the Ballerina connection configurations
-     * @return Java Properties object with connection properties
-     */
-    @SuppressWarnings("unchecked")
-    private static Properties generateConnectionProperties(BMap<BString, Object> connectionConfigs) {
-        BMap<BString, BString> additionalProperties = (BMap<BString, BString>) connectionConfigs
-                .getMapValue(PROPERTIES);
-        Properties properties = new Properties();
-        for (BString key : additionalProperties.getKeys()) {
-            properties.put(key.getValue(), additionalProperties.getStringValue(key).getValue());
+    // The receivers of the attached services, read while the caller holds the list's lock. The receivers are copied,
+    // not the services: a service detached and attached to another listener after this gets a new receiver, which
+    // this listener must not start or stop.
+    private static List<MessageReceiver> receiversOf(List<BObject> services) {
+        List<MessageReceiver> receivers = new ArrayList<>();
+        for (BObject service : services) {
+            if (service.getNativeData(NATIVE_RECEIVER) instanceof MessageReceiver receiver) {
+                receivers.add(receiver);
+            }
         }
-        return properties;
+        return receivers;
+    }
+
+    /**
+     * Adds an option to a destination name, after any options the name already has, such as
+     * {@code orders?consumer.prefetchSize=1}. An existing option that ActiveMQ would apply through the same setter,
+     * such as {@code consumer.exclusive=false} or {@code consumer.Exclusive=false}, is removed, so that the added one
+     * is the only one; the other options are kept as they are.
+     *
+     * @param name    the destination name, with or without options
+     * @param option  the option to add, such as {@code consumer.exclusive=true}
+     * @return the destination name with the option added
+     */
+    static String withDestinationOption(String name, String option) {
+        int query = name.indexOf('?');
+        if (query < 0) {
+            return name + "?" + option;
+        }
+        String optionName = optionName(option);
+        StringBuilder result = new StringBuilder(name.substring(0, query + 1));
+        for (String existing : name.substring(query + 1).split("&")) {
+            if (!existing.isEmpty() && !sameOption(optionName(existing), optionName)) {
+                result.append(existing).append('&');
+            }
+        }
+        return result.append(option).toString();
+    }
+
+    private static String optionName(String option) {
+        int equals = option.indexOf('=');
+        return equals < 0 ? option : option.substring(0, equals);
+    }
+
+    // ActiveMQ applies a consumer.* option through the setter named after the rest of the name, whose first letter's
+    // case doesn't matter: consumer.Exclusive sets the same property as consumer.exclusive.
+    private static boolean sameOption(String first, String second) {
+        int prefix = first.indexOf('.') + 1;
+        return first.length() == second.length() && first.length() > prefix
+                && first.regionMatches(0, second, 0, prefix)
+                && Character.toUpperCase(first.charAt(prefix)) == Character.toUpperCase(second.charAt(prefix))
+                && first.regionMatches(prefix + 1, second, prefix + 1, first.length() - prefix - 1);
     }
 
     /**
@@ -380,7 +458,6 @@ public final class Listener {
         if (nativeData instanceof List<?>) {
             return (List<BObject>) nativeData;
         } else {
-            // This should never happen - indicates a programming error
             throw new IllegalStateException("Expected List<BObject> but got: " +
                     (nativeData != null ? nativeData.getClass() : "null"));
         }
