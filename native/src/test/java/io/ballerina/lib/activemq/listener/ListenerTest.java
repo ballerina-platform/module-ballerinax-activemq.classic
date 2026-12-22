@@ -37,7 +37,7 @@ import static org.testng.Assert.expectThrows;
 
 public class ListenerTest {
     @Test
-    public void failedPostStartRegistrationClosesResourcesBeforePublishing() {
+    public void failedPostStartRegistrationClosesResourcesAndUnpublishes() {
         List<String> closeOrder = new ArrayList<>();
         MessageConsumer consumer = closeTrackingProxy(MessageConsumer.class, "consumer", closeOrder);
         Session session = closeTrackingProxy(Session.class, "session", closeOrder);
@@ -51,11 +51,29 @@ public class ListenerTest {
         AtomicBoolean published = new AtomicBoolean();
 
         JMSException result = expectThrows(JMSException.class,
-                () -> Listener.completeAttachment(true, receiver, consumer, session, () -> published.set(true)));
+                () -> Listener.completeAttachment(true, receiver, consumer, session, () -> published.set(true),
+                        () -> published.set(false)));
 
         assertSame(result, registrationFailure);
         assertFalse(published.get());
         assertEquals(closeOrder, List.of("consumer", "session"));
+    }
+
+    @Test
+    public void aServiceIsPublishedBeforeItConsumes() throws Exception {
+        // Consuming can deliver a message at once, and its onMessage may detach the service.
+        List<String> order = new ArrayList<>();
+        MessageReceiver receiver = new MessageReceiver(null, null, null) {
+            @Override
+            public void consume() {
+                order.add("consume");
+            }
+        };
+
+        Listener.completeAttachment(true, receiver, null, null, () -> order.add("publish"),
+                () -> order.add("unpublish"));
+
+        assertEquals(order, List.of("publish", "consume"));
     }
 
     @Test

@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 import org.testng.annotations.Test;
@@ -28,10 +29,13 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class MessageReceiverTest {
 
@@ -98,6 +102,29 @@ public class MessageReceiverTest {
         assertEquals(listeners, Collections.singletonList(null));
     }
 
+    @Test(timeOut = 20000)
+    public void aConsumerThatFailsToCloseDoesntLeaveTheSessionOpen() {
+        AtomicBoolean sessionClosed = new AtomicBoolean();
+        List<Exception> reported = new ArrayList<>();
+        JMSException consumerFailure = new JMSException("consumer close failed");
+        MessageConsumer consumer = consumer(() -> {
+            throw consumerFailure;
+        });
+        MessageReceiver receiver = new MessageReceiver(session(() -> sessionClosed.set(true)), consumer, null) {
+            @Override
+            void reportCloseFailure(Exception e) {
+                reported.add(e);
+            }
+        };
+
+        JMSException result = expectThrows(JMSException.class, receiver::stop);
+
+        assertSame(result.getCause(), consumerFailure);
+        assertTrue(sessionClosed.get(), "the session should be closed even if the consumer's close failed");
+        assertTrue(receiver.isCloseCompleted());
+        assertEquals(reported, List.of(consumerFailure));
+    }
+
     @FunctionalInterface
     private interface Close {
         void run() throws Exception;
@@ -117,12 +144,19 @@ public class MessageReceiverTest {
 
     // A session that can be closed and used as a key.
     private static Session session() {
+        return session(() -> { });
+    }
+
+    private static Session session(Close close) {
         return (Session) Proxy.newProxyInstance(Session.class.getClassLoader(), new Class<?>[] {Session.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "equals" -> proxy == args[0];
                     case "toString" -> "session";
-                    case "close" -> null;
+                    case "close" -> {
+                        close.run();
+                        yield null;
+                    }
                     default -> throw new AssertionError("Unexpected JMS operation: " + method.getName());
                 });
     }

@@ -398,3 +398,64 @@ function testItListenerOnMessagePanicDoesNotGoToOnError() returns error? {
 function cleanupItListener() {
     do { check itListener.gracefulStop(); } on fail { }
 }
+
+isolated int itSelfDetachCount = 0;
+isolated string[] itSelfDetachErrors = [];
+
+function selfDetachingService(Listener attachedTo) returns Service {
+    Service selfDetachingSvc = @ServiceConfig {
+        queueName: "it.listener.selfdetach.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            _ = message;
+            error? detached = attachedTo.detach(self);
+            if detached is error {
+                string reason = detached.message();
+                lock {
+                    itSelfDetachErrors.push(reason);
+                }
+                return;
+            }
+            lock {
+                itSelfDetachCount += 1;
+            }
+        }
+    };
+    return selfDetachingSvc;
+}
+
+// Without asynchronous sessions a waiting message can reach onMessage while attach is still running.
+@test:Config {
+    groups: ["integration", "listener"]
+}
+function testServiceCanDetachItselfWhileBeingAttached() returns error? {
+    string queueName = "it.listener.selfdetach.queue";
+    check drainQueue(queueName);
+    Listener startedListener = check new (brokerUrl, username = username, password = password,
+        setAlwaysSessionAsync = false);
+    check startedListener.'start();
+    int attempts = 20;
+    foreach int i in 0 ..< attempts {
+        check sendOne(queueName, "message");
+        check startedListener.attach(selfDetachingService(startedListener));
+        int handled = 0;
+        int polls = 0;
+        while handled <= i && polls < 50 {
+            runtime:sleep(0.1);
+            polls += 1;
+            lock {
+                handled = itSelfDetachCount;
+            }
+            lock {
+                handled += itSelfDetachErrors.length();
+            }
+        }
+    }
+    check startedListener.gracefulStop();
+    lock {
+        test:assertEquals(itSelfDetachErrors, <string[]>[], "a service should be able to detach itself");
+    }
+    lock {
+        test:assertEquals(itSelfDetachCount, 20);
+    }
+}

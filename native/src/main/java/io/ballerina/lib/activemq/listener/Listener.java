@@ -143,10 +143,17 @@ public final class Listener {
             // Under the list's lock, so that start() either has this service in its copy or this sees it started.
             synchronized (services) {
                 boolean started = Boolean.TRUE.equals(bListener.getNativeData(LISTENER_STARTED));
+                // Set if this service was attached before, and put back if this attachment fails.
+                Object previousService = bService.getNativeData(NATIVE_SERVICE);
+                Object previousReceiver = bService.getNativeData(NATIVE_RECEIVER);
                 completeAttachment(started, receiver, consumer, session, () -> {
                     bService.addNativeData(NATIVE_SERVICE, nativeService);
                     bService.addNativeData(NATIVE_RECEIVER, receiver);
                     services.add(bService);
+                }, () -> {
+                    services.remove(bService);
+                    bService.addNativeData(NATIVE_SERVICE, previousService);
+                    bService.addNativeData(NATIVE_RECEIVER, previousReceiver);
                 }, () -> cleanupPerformed.set(true));
             }
         } catch (JMSException | RuntimeException e) {
@@ -160,20 +167,22 @@ public final class Listener {
     }
 
     static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer, Session session,
-                                   Runnable publish) throws JMSException {
-        completeAttachment(started, receiver, consumer, session, publish, () -> {
+                                   Runnable publish, Runnable unpublish) throws JMSException {
+        completeAttachment(started, receiver, consumer, session, publish, unpublish, () -> {
         });
     }
 
     private static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer,
-                                           Session session, Runnable publish, Runnable cleanupMarker)
-            throws JMSException {
+                                           Session session, Runnable publish, Runnable unpublish,
+                                           Runnable cleanupMarker) throws JMSException {
         try {
+            // Published first: consuming can deliver a message at once, and its onMessage may detach the service.
+            publish.run();
             if (started) {
                 receiver.consume();
             }
-            publish.run();
         } catch (JMSException | RuntimeException e) {
+            unpublish.run();
             closeAttachResources(consumer, session, e);
             cleanupMarker.run();
             throw e;
@@ -303,8 +312,16 @@ public final class Listener {
                 receivers = receiversOf(services);
             }
             for (MessageReceiver receiver : receivers) {
-                if (receiver.stop()) {
-                    closingLater.add(receiver);
+                try {
+                    if (receiver.stop()) {
+                        closingLater.add(receiver);
+                    }
+                } catch (JMSException e) {
+                    // A close that failed was reported to onError, and closing the connection below closes what it
+                    // left open. One that is still running keeps the connection open for the message in progress.
+                    if (!receiver.isCloseCompleted()) {
+                        throw e;
+                    }
                 }
             }
             // A service that detached itself earlier in this delivery is no longer in the list, but its close still
@@ -333,12 +350,13 @@ public final class Listener {
         return null;
     }
 
-    // Stops and closes the connection once the receivers have closed. Nothing waits for it, so a failure is printed.
+    // Stops and closes the connection once the receivers have closed, however long their handlers take: giving up would
+    // leave the connection open for good. Nothing waits for it, so a failure is printed.
     private static void closeAfter(List<MessageReceiver> receivers, Connection connection, String action) {
         Thread stopping = new Thread(() -> {
             try {
                 for (MessageReceiver receiver : receivers) {
-                    receiver.awaitClosed();
+                    receiver.awaitDeferredClose();
                 }
                 connection.stop();
                 connection.close();
