@@ -439,9 +439,9 @@ isolated function countHandlerFailureReported(string testTag, Error err) {
 }
 
 // Sends one tagged message to a service whose onMessage fails and waits for the redeliveries. Returns how many
-// times onMessage ran, and how many of those failures reached onError.
+// times onMessage ran, how many of those failures reached onError, and whether the message was dead-lettered.
 function deliverToFailingService(Service svc, string queueName, string testTag, int expectedDeliveries,
-        int expectedOnErrors) returns [int, int]|error {
+        int expectedOnErrors) returns [int, int, boolean]|error {
     check drainQueue(queueName);
     check drainDeadLetters(testTag);
     lock {
@@ -458,10 +458,11 @@ function deliverToFailingService(Service svc, string queueName, string testTag, 
 
     _ = waitUntil(isolated function () returns boolean => failedHandlerDeliveries(testTag) >= expectedDeliveries
         && failedHandlerDeliveries(testTag + ":onError") >= expectedOnErrors);
-    // Gives the broker time to move the message to the DLQ.
-    runtime:sleep(1);
+    // Before the stop: the last onError can run before the message is handed back, and stopping in between would
+    // keep it from being dead-lettered.
+    boolean deadLettered = check isDeadLettered(testTag, 10000);
     check failingListener.gracefulStop();
-    return [failedHandlerDeliveries(testTag), failedHandlerDeliveries(testTag + ":onError")];
+    return [failedHandlerDeliveries(testTag), failedHandlerDeliveries(testTag + ":onError"), deadLettered];
 }
 
 // A handler that returns an error hasn't processed the message, so in every mode it is redelivered and
@@ -484,11 +485,11 @@ function testItAckAutoReturnedErrorIsDeadLettered() returns error? {
             countHandlerFailureReported("it-ack-auto-returnederror", err);
         }
     };
-    [int, int] [deliveries, onErrors] = check deliverToFailingService(svc, "it.ack.auto.returnederror.queue",
-        "it-ack-auto-returnederror", 3, 3);
+    [int, int, boolean] [deliveries, onErrors, deadLettered] = check deliverToFailingService(svc,
+        "it.ack.auto.returnederror.queue", "it-ack-auto-returnederror", 3, 3);
     test:assertEquals(deliveries, 3, "the failed message should be delivered 1 + maximumRedeliveries times");
     test:assertEquals(onErrors, 3, "each returned error should reach onError");
-    test:assertTrue(check isDeadLettered("it-ack-auto-returnederror"),
+    test:assertTrue(deadLettered,
         "a message whose handler returned an error should be moved to ActiveMQ.DLQ, not acknowledged");
 }
 
@@ -506,10 +507,10 @@ function testItAckAutoPanicIsDeadLettered() returns error? {
             panic error("intentional handler panic");
         }
     };
-    [int, int] [deliveries, _] = check deliverToFailingService(svc, "it.ack.auto.panic.queue", "it-ack-auto-panic",
-        3, 0);
+    [int, int, boolean] [deliveries, _, deadLettered] = check deliverToFailingService(svc,
+        "it.ack.auto.panic.queue", "it-ack-auto-panic", 3, 0);
     test:assertEquals(deliveries, 3, "the failed message should be delivered 1 + maximumRedeliveries times");
-    test:assertTrue(check isDeadLettered("it-ack-auto-panic"),
+    test:assertTrue(deadLettered,
         "a message whose handler panicked should be moved to ActiveMQ.DLQ, not acknowledged");
 }
 
@@ -531,11 +532,11 @@ function testItAckDupsOkReturnedErrorIsDeadLettered() returns error? {
             countHandlerFailureReported("it-ack-dups-returnederror", err);
         }
     };
-    [int, int] [deliveries, onErrors] = check deliverToFailingService(svc, "it.ack.dups.returnederror.queue",
-        "it-ack-dups-returnederror", 3, 3);
+    [int, int, boolean] [deliveries, onErrors, deadLettered] = check deliverToFailingService(svc,
+        "it.ack.dups.returnederror.queue", "it-ack-dups-returnederror", 3, 3);
     test:assertEquals(deliveries, 3, "the failed message should be delivered 1 + maximumRedeliveries times");
     test:assertEquals(onErrors, 3, "each returned error should reach onError");
-    test:assertTrue(check isDeadLettered("it-ack-dups-returnederror"),
+    test:assertTrue(deadLettered,
         "a message whose handler returned an error should be moved to ActiveMQ.DLQ, not acknowledged");
 }
 
@@ -594,7 +595,8 @@ function testItAckDupsOkTopicReturnedErrorIsDeadLettered() returns error? {
         return good >= 1 && failedHandlerDeliveries("it-ack-dups-topic-returnederror") >= 3
             && failedHandlerDeliveries("it-ack-dups-topic-returnederror:onError") >= 3;
     });
-    runtime:sleep(1);
+    // Before the stop, which could otherwise come before the message is handed back.
+    boolean deadLettered = check isDeadLettered(testTag, 10000);
     check topicListener.gracefulStop();
 
     test:assertEquals(failedHandlerDeliveries(testTag), 3,
@@ -603,7 +605,7 @@ function testItAckDupsOkTopicReturnedErrorIsDeadLettered() returns error? {
     lock {
         test:assertEquals(itAckDupsOkTopicGoodCount, 1, "the other message should be delivered once");
     }
-    test:assertTrue(check isDeadLettered(testTag),
+    test:assertTrue(deadLettered,
         "a topic message whose handler returned an error should be moved to ActiveMQ.DLQ, not dropped");
 }
 
@@ -658,7 +660,8 @@ function testItAckClientAcknowledgeReturnedErrorIsDeadLettered() returns error? 
         return good >= 1 && failedHandlerDeliveries("it-ack-client-returnederror") >= 3
             && failedHandlerDeliveries("it-ack-client-returnederror:onError") >= 3;
     });
-    runtime:sleep(1);
+    // Before the stop, which could otherwise come before the message is handed back.
+    boolean deadLettered = check isDeadLettered(testTag, 10000);
     check clientAckListener.gracefulStop();
 
     test:assertEquals(failedHandlerDeliveries(testTag), 3,
@@ -667,7 +670,7 @@ function testItAckClientAcknowledgeReturnedErrorIsDeadLettered() returns error? 
     lock {
         test:assertEquals(itAckClientReturnedErrorGoodCount, 1, "the other message should be processed once");
     }
-    test:assertTrue(check isDeadLettered(testTag),
+    test:assertTrue(deadLettered,
         "a message whose handler returned an error should be moved to ActiveMQ.DLQ, not removed by a later acknowledge");
 }
 
