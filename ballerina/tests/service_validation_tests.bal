@@ -237,3 +237,46 @@ isolated function testSvcWithEmptyTopicName() returns error? {
                 "Failed to attach service to listener: Invalid destination name: a non-empty name is required");
     }
 }
+
+@test:Config {
+    groups: ["service", "validations"]
+}
+isolated function testSvcWithTooManyParams() returns error? {
+    Service threeParams = @ServiceConfig {
+        queueName: "test-svc-onmessage-params"
+    } service object {
+        remote function onMessage(Message message, Caller caller, string extra) returns error? {
+        }
+    };
+    Error? onMessageResult = activemqListener.attach(threeParams);
+    test:assertEquals(onMessageResult is Error ? onMessageResult.message() : "attached", "Failed to attach service to "
+            + "listener: onMessage method can only have either one or two parameters.");
+
+    Service twoErrors = @ServiceConfig {
+        queueName: "test-svc-onerror-params"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+        }
+
+        remote function onError(Error err, Error extra) returns error? {
+        }
+    };
+    Error? onErrorResult = activemqListener.attach(twoErrors);
+    test:assertEquals(onErrorResult is Error ? onErrorResult.message() : "attached", "Failed to attach service to "
+            + "listener: onError method must have exactly one parameter of type 'classic:Error'.");
+}
+
+@test:Config {
+    groups: ["service", "validations"]
+}
+isolated function testDetachServiceThatWasNeverAttached() returns error? {
+    Service svc = @ServiceConfig {
+        queueName: "test-svc-never-attached"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+        }
+    };
+    Error? result = activemqListener.detach(svc);
+    test:assertEquals(result is Error ? result.message() : "detached",
+            "Could not find the native ActiveMQ message receiver");
+}

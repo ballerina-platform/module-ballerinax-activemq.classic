@@ -322,6 +322,28 @@ public class ActiveMQSettlementTest {
                 "event.outcome", "accepted", "event.outcome_reason", "none", "event.id", "ID:1"));
     }
 
+    @Test
+    public void aSettlementWithoutASharedOutcomeOrReasonHasNeitherOnTheSpan() {
+        SettledBatch mixed = new SettledBatch(List.of(new SettledMessage("ID:1", "accepted", "none"),
+                new SettledMessage("ID:2", "released", "ack_failed")), true);
+        assertEquals(ActiveMQTracingUtil.settlementTags(mixed),
+                Map.of("event.stage", "settled", "event.batch_size", "2"));
+    }
+
+    @Test
+    public void aSettlementOfAMessageWithoutAnIdLeavesItOut() {
+        SettledBatch batch = new SettledBatch(List.of(new SettledMessage(null, "accepted", "none")), true);
+        assertEquals(ActiveMQTracingUtil.settlementTags(batch), Map.of("event.stage", "settled",
+                "event.outcome", "accepted", "event.outcome_reason", "none"));
+        assertTrue(ActiveMQTracingUtil.linkAttributes(null, null).isEmpty());
+    }
+
+    @Test
+    public void aFailedRollbackSettlesNothing() throws JMSException {
+        assertEquals(ActiveMQSettlementUtil.settledByBlock(List.of(new UnsettledMessage("ID:1", 0, "orders",
+                Map.of())), 6, Outcome.ROLLBACK_FAILED), List.of());
+    }
+
     private static SettledBatch batch(int size, boolean complete) {
         List<SettledMessage> messages = new ArrayList<>();
         for (int i = 1; i <= size; i++) {

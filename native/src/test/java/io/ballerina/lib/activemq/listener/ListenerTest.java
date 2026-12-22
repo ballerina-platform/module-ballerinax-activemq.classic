@@ -95,6 +95,34 @@ public class ListenerTest {
                 "orders?Consumer.exclusive=false&consumer.exclusives=1&consumer.exclusive=true");
     }
 
+    @Test
+    public void aFailedAttachKeepsTheFailuresToCloseItsResources() {
+        JMSException consumerFailure = new JMSException("consumer close failed");
+        JMSException sessionFailure = new JMSException("session close failed");
+        MessageConsumer consumer = failingToClose(MessageConsumer.class, consumerFailure);
+        Session session = failingToClose(Session.class, sessionFailure);
+        IllegalStateException publishFailure = new IllegalStateException("publish failed");
+
+        IllegalStateException result = expectThrows(IllegalStateException.class,
+                () -> Listener.completeAttachment(false, null, consumer, session, () -> {
+                    throw publishFailure;
+                }));
+
+        // The session is closed even though the consumer failed to close, and neither hides the original failure.
+        assertSame(result, publishFailure);
+        assertEquals(result.getSuppressed(), new Throwable[] {consumerFailure, sessionFailure});
+    }
+
+    private static <T> T failingToClose(Class<T> type, JMSException failure) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                (proxy, method, args) -> {
+                    if ("close".equals(method.getName())) {
+                        throw failure;
+                    }
+                    throw new AssertionError("Unexpected JMS operation: " + method.getName());
+                }));
+    }
+
     private static <T> T closeTrackingProxy(Class<T> type, String name, List<String> closeOrder) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
                 (proxy, method, args) -> {
