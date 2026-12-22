@@ -20,6 +20,7 @@ package io.ballerina.lib.activemq.observability;
 
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledBatch;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
+import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettlementScope;
 import io.ballerina.lib.activemq.util.ModuleUtils;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.Module;
@@ -75,6 +76,8 @@ public final class ActiveMQTransactionTrace {
     private boolean started = false;
     private BSpan parentSpan = null;
     private String serviceName = null;
+    // The received messages the block's commit or rollback settles, captured before it; null if not captured.
+    private SettlementScope settlementScope = null;
 
     /**
      * @param type     {@code client} or {@code listener}
@@ -130,11 +133,29 @@ public final class ActiveMQTransactionTrace {
             return;
         }
         try {
-            long[] sends = pendingSends.computeIfAbsent(EventSource.client(destination), source -> new long[2]);
+            long[] sends = pendingSends.computeIfAbsent(EventSource.producer(destination), source -> new long[2]);
             sends[0]++;
             sends[1] += Math.max(ActiveMQObservabilityUtil.bodySize(message), 0);
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to count a send of an ActiveMQ transaction", t);
+        }
+    }
+
+    /**
+     * Captures the received messages the block's commit or rollback settles. Call it just before that commit or
+     * rollback: a message the session receives after it is left for the session's next settlement.
+     *
+     * @param session the session about to be committed or rolled back
+     */
+    public synchronized void captureSettlement(Session session) {
+        if (!receives) {
+            return;
+        }
+        try {
+            settlementScope = ActiveMQSettlementUtil.scope(session);
+        } catch (Throwable t) {
+            // Without a scope the end of the block settles everything the session tracks, as before.
+            LOGGER.log(Level.FINE, "Failed to capture what an ActiveMQ transaction settles", t);
         }
     }
 
@@ -156,7 +177,8 @@ public final class ActiveMQTransactionTrace {
                 pendingSends.forEach((source, sends) ->
                         ActiveMQMetricsUtil.recordPublished(connection, source, sends[0], sends[1], publishError));
             }
-            SettledBatch settled = receives ? ActiveMQSettlementUtil.settleBlock(session, outcome) : SettledBatch.EMPTY;
+            SettledBatch settled = receives ? ActiveMQSettlementUtil.settleBlock(session, outcome, settlementScope)
+                    : SettledBatch.EMPTY;
             if (started && ObserveUtils.isTracingEnabled()) {
                 traceEnd(session, commitRequested, outcome, failure, settled);
             }
@@ -169,6 +191,7 @@ public final class ActiveMQTransactionTrace {
             started = false;
             parentSpan = null;
             serviceName = null;
+            settlementScope = null;
         }
     }
 
@@ -179,35 +202,39 @@ public final class ActiveMQTransactionTrace {
         String service = serviceName != null ? serviceName : ActiveMQObservabilityConstants.MODULE_ACTIVEMQ;
         BSpan span = parentSpan != null ? BSpan.start(parentSpan, service, operationName(action), true)
                 : BSpan.start(service, operationName(action), true);
-        Map<String, String> tags = session instanceof ActiveMQSession activeMQSession
-                ? ActiveMQObservabilityUtil.standardTags(activeMQSession.getConnection(), type) : new HashMap<>();
-        // A block can use several destinations.
-        tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, ActiveMQObservabilityConstants.NONE);
-        boolean failed = commitRequested ? outcome != Outcome.COMMITTED : outcome == Outcome.ROLLBACK_FAILED;
-        tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
-                ActiveMQObservabilityUtil.errorType(failed ? failure : null));
-        tags.putAll(transactionTags(outcome, receives));
-        if (receives) {
-            ActiveMQTracingUtil.putBatchSize(tags, batch);
-        } else if (traceSendCount > 1) {
-            // Like an acknowledge of several messages, one commit publishes every send of the block.
-            tags.put(ActiveMQObservabilityConstants.TAG_EVENT_BATCH_SIZE, String.valueOf(traceSendCount));
+        // The span is always ended, even if tagging or linking it fails.
+        try {
+            Map<String, String> tags = session instanceof ActiveMQSession activeMQSession
+                    ? ActiveMQObservabilityUtil.standardTags(activeMQSession.getConnection(), type) : new HashMap<>();
+            // A block can use several destinations.
+            tags.put(ActiveMQObservabilityConstants.TAG_DESTINATION_TEMPLATE, ActiveMQObservabilityConstants.NONE);
+            boolean failed = commitRequested ? outcome != Outcome.COMMITTED : outcome == Outcome.ROLLBACK_FAILED;
+            tags.put(ActiveMQObservabilityConstants.TAG_ERROR_TYPE,
+                    ActiveMQObservabilityUtil.errorType(failed ? failure : null));
+            tags.putAll(transactionTags(outcome, receives));
+            if (receives) {
+                ActiveMQTracingUtil.putBatchSize(tags, batch);
+            } else if (traceSendCount > 1) {
+                // Like an acknowledge of several messages, one commit publishes every send of the block.
+                tags.put(ActiveMQObservabilityConstants.TAG_EVENT_BATCH_SIZE, String.valueOf(traceSendCount));
+            }
+            span.addTags(tags);
+            if (failed) {
+                span.addTag(ObservabilityConstants.TAG_KEY_ERROR, ObservabilityConstants.TAG_TRUE_VALUE);
+                span.setStatus(StatusCode.ERROR);
+            }
+            if (receives) {
+                // The span's outcome is the transaction's. It links to the messages the block settled, whose own
+                // outcomes event_total counts.
+                List<SettledMessage> settled = batch.messages();
+                ActiveMQTracingUtil.linkSettled(span, settled,
+                        parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders());
+            } else {
+                sendLinks.forEach(link -> link.addTo(span));
+            }
+        } finally {
+            span.finishSpan();
         }
-        span.addTags(tags);
-        if (receives) {
-            // The span's outcome is the transaction's. It links to the messages the block settled, whose own
-            // outcomes event_total counts.
-            List<SettledMessage> settled = batch.messages();
-            ActiveMQTracingUtil.linkSettled(span, settled,
-                    parentSpan == null ? Map.of() : parentSpan.extractContextAsHttpHeaders());
-        } else {
-            sendLinks.forEach(link -> link.addTo(span));
-        }
-        if (failed) {
-            span.addTag(ObservabilityConstants.TAG_KEY_ERROR, ObservabilityConstants.TAG_TRUE_VALUE);
-            span.setStatus(StatusCode.ERROR);
-        }
-        span.finishSpan();
     }
 
     // What happened to the transaction, as the RabbitMQ connector reports it: committed or rolled back. A failed

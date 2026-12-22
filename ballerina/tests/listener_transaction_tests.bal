@@ -432,13 +432,19 @@ function testListenerErrorBeforeAcknowledgeRedelivers() returns error? {
     test:assertEquals(check receiveTexts(queueName), [], "both messages should be acknowledged in the end");
 }
 
-// Joins the session, then commits after onMessage has failed.
+// Joins the session, then commits after onMessage has failed. Flags whether the commit was reached and how it ended.
 function acknowledgeAfterOnMessageFails(Message message, Caller caller) returns error? {
-    transaction {
-        check caller->acknowledge(message);
-        setFlag("listener.async.joined");
-        check waitForFlag("listener.async.failed");
-        check commit;
+    do {
+        transaction {
+            check caller->acknowledge(message);
+            setFlag("listener.async.joined");
+            check waitForFlag("listener.async.failed");
+            setFlag("listener.async.committing");
+            check commit;
+        }
+        setFlag("listener.async.committed");
+    } on fail {
+        setFlag("listener.async.commitFailed");
     }
 }
 
@@ -486,6 +492,12 @@ function testListenerErrorWhileAnotherStrandHoldsTheBlockRedelivers() returns er
         test:assertEquals(lstAsyncDeliveries, 2, "the block must not acknowledge a message whose onMessage failed");
     }
     test:assertEquals(check receiveTexts(queueName), [], "the second delivery should commit the message");
+    // The held block can only roll back: its commit must fail, not commit an empty session.
+    check waitForFlag("listener.async.commitFailed");
+    lock {
+        test:assertTrue(txFlags.hasKey("listener.async.committing") && !txFlags.hasKey("listener.async.committed"),
+            "the held transaction should reach its commit, and the commit should fail");
+    }
 }
 
 isolated string lstOtherMessageError = "";

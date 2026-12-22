@@ -620,7 +620,8 @@ function testReceiveDoesNotDeadlockClose() returns error? {
 isolated function testClientTransactionDoubleCloseIdempotent() returns error? {
     MessageProducer producer = check new (BROKER_URL, transacted = true);
     check producer->close();
-    do { check producer->close(); } on fail { }
+    Error? secondClose = producer->close();
+    test:assertTrue(secondClose is (), "a second close() should return nil");
 }
 
 @test:Config {
@@ -641,7 +642,8 @@ isolated function testClientConsumerTransactionDoubleCloseIdempotent() returns e
     MessageConsumer consumer = check new (BROKER_URL,
         ackMode = SESSION_TRANSACTED, destination = {queueName: "client.tx.consumer.doubleclose.queue"});
     check consumer->close();
-    do { check consumer->close(); } on fail { }
+    Error? secondClose = consumer->close();
+    test:assertTrue(secondClose is (), "a second close() should return nil");
 }
 
 @test:Config {

@@ -104,7 +104,7 @@ public interface ActiveMQConstants {
     BString MESSAGE_PROPERTIES = StringUtils.fromString("properties");
     BString MESSAGE_PAYLOAD = StringUtils.fromString("payload");
 
-    String QUERY_PARAM_EXCLUSIVE_CONSUMER = "?consumer.exclusive=true";
+    String EXCLUSIVE_CONSUMER_OPTION = "consumer.exclusive=true";
 
     String AUTO_ACKNOWLEDGE_MODE = "AUTO_ACKNOWLEDGE";
     String CLIENT_ACKNOWLEDGE_MODE = "CLIENT_ACKNOWLEDGE";

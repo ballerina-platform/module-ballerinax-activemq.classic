@@ -152,3 +152,27 @@ function testItSendScheduledRepeat() returns error? {
     test:assertTrue(first is Message && second is Message, "the message should be delivered twice");
     test:assertTrue(third is (), "the message should not be delivered a third time");
 }
+
+@test:Config {
+    groups: ["integration", "queue-producer"]
+}
+function testItSendNegativeScheduledRepeatFails() returns error? {
+    MessageProducer mqClient = check new (brokerUrl, username = username, password = password);
+    // ActiveMQ rejects a negative repeat count, so it can't mean "repeat forever".
+    Error? result = mqClient->send("repeat", {queueName: "it.prod.negative.repeat.queue"}, scheduledDelay = 500,
+        scheduledPeriod = 1000, scheduledRepeat = -1);
+    check mqClient->close();
+    test:assertTrue(result is Error, "a negative scheduledRepeat should be rejected");
+}
+
+@test:Config {
+    groups: ["integration", "queue-producer"]
+}
+function testItSendOutOfRangeScheduledRepeatFails() returns error? {
+    MessageProducer mqClient = check new (brokerUrl, username = username, password = password);
+    // Narrowed to an int this would wrap to 0, which ActiveMQ accepts.
+    Error? result = mqClient->send("repeat", {queueName: "it.prod.range.repeat.queue"}, scheduledDelay = 500,
+        scheduledPeriod = 1000, scheduledRepeat = -4294967296);
+    check mqClient->close();
+    test:assertTrue(result is Error, "a scheduledRepeat outside the int range should be rejected");
+}

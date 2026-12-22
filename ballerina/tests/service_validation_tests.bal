@@ -218,3 +218,22 @@ isolated function testSvcWithEmptyQueueName() returns error? {
                 "Invalid error message received");
     }
 }
+
+@test:Config {
+    groups: ["service", "validations"]
+}
+isolated function testSvcWithEmptyTopicName() returns error? {
+    Service svc = @ServiceConfig {
+        topicName: ""
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            _ = message;
+        }
+    };
+    Error? result = activemqListener.attach(svc);
+    test:assertTrue(result is Error);
+    if result is Error {
+        test:assertEquals(result.message(),
+                "Failed to attach service to listener: Invalid destination name: a non-empty name is required");
+    }
+}

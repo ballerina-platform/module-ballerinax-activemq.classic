@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 /**
@@ -100,7 +101,8 @@ public class ActiveMQSettlementTest {
         Session session = session();
         track(session, 6, "ID:1", 0);
         track(session, 6, "ID:2", 2);
-        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session), List.of(
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session, scope), List.of(
                 new SettledMessage("ID:1", "released", "none"), new SettledMessage("ID:2", "released", "none")));
         assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages().isEmpty());
     }
@@ -109,7 +111,8 @@ public class ActiveMQSettlementTest {
     public void aSessionRollbackDeadLettersOnceTheRedeliveriesAreUsed() throws JMSException {
         Session session = session();
         track(session, 3, "ID:1", 3);
-        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session),
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session, scope),
                 List.of(new SettledMessage("ID:1", "rejected", "redelivery_exhausted")));
     }
 
@@ -187,6 +190,105 @@ public class ActiveMQSettlementTest {
     }
 
     @Test
+    public void anAcknowledgeLeavesWhatTheSessionReceivedAfterItsScopeTracked() throws JMSException {
+        Session session = session(Session.CLIENT_ACKNOWLEDGE);
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        // Delivered while the acknowledge ran: it may not be acknowledged.
+        track(session, 6, "ID:2", 0);
+        ActiveMQSettlementUtil.settleAcknowledge(null, session, scope, false);
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session),
+                List.of(new SettledMessage("ID:2", "released", "none")));
+    }
+
+    @Test
+    public void aRedeliveryAfterTheScopeStaysTracked() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        // The same message delivered again after the scope was captured is a different delivery.
+        track(session, 6, "ID:1", 1);
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED, scope).messages().isEmpty());
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session),
+                List.of(new SettledMessage("ID:1", "released", "none")));
+    }
+
+    @Test
+    public void aBlockSettlesOnlyWhatItsScopeCovers() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        track(session, 6, "ID:2", 0);
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED, scope).messages(),
+                List.of(new SettledMessage("ID:1", "accepted", "none")));
+        assertEquals(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).messages(),
+                List.of(new SettledMessage("ID:2", "accepted", "none")));
+    }
+
+    @Test
+    public void aSessionRollbackSettlesOnlyWhatItsScopeCovers() throws JMSException {
+        Session session = session();
+        track(session, 6, "ID:1", 0);
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        track(session, 6, "ID:2", 0);
+        assertEquals(ActiveMQSettlementUtil.settleSessionRollback(session, scope),
+                List.of(new SettledMessage("ID:1", "released", "none")));
+        assertEquals(ActiveMQSettlementUtil.releaseUnsettled(session),
+                List.of(new SettledMessage("ID:2", "released", "none")));
+    }
+
+    @Test
+    public void aScopeCoversTheMessagesDroppedBeforeIt() throws JMSException {
+        Session session = session();
+        trackUpToTheLimitAndOneMore(session);
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        assertFalse(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED, scope).complete());
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).complete());
+    }
+
+    @Test
+    public void aDropOfACapturedDeliveryAfterTheScopeMakesItIncomplete() throws JMSException {
+        Session session = session();
+        for (int i = 0; i < ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES; i++) {
+            track(session, 6, "ID:" + i, 0);
+        }
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        // Arrives before the settlement and drops the oldest delivery, which the scope covered.
+        track(session, 6, "ID:new", 0);
+        SettledBatch batch = ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED, scope);
+        assertEquals(batch.messages().size(), ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES - 1);
+        assertFalse(batch.complete());
+    }
+
+    @Test
+    public void aDropOfANewerDeliveryIsLeftForTheNextSettlement() throws JMSException {
+        Session session = session();
+        int limit = ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES;
+        for (int i = 0; i < limit; i++) {
+            track(session, 6, "ID:old" + i, 0);
+        }
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        // Drops every captured delivery and one newer one.
+        for (int i = 0; i <= limit; i++) {
+            track(session, 6, "ID:new" + i, 0);
+        }
+        SettledBatch scoped = ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED, scope);
+        assertTrue(scoped.messages().isEmpty());
+        assertFalse(scoped.complete());
+        // The newer drop belongs to the next settlement.
+        assertFalse(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).complete());
+    }
+
+    @Test
+    public void aDropAfterTheScopeIsLeftForTheNextSettlement() throws JMSException {
+        Session session = session();
+        ActiveMQSettlementUtil.SettlementScope scope = ActiveMQSettlementUtil.scope(session);
+        trackUpToTheLimitAndOneMore(session);
+        assertTrue(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED, scope).complete());
+        assertFalse(ActiveMQSettlementUtil.settleBlock(session, Outcome.COMMITTED).complete());
+    }
+
+    @Test
     public void aSettlementOfSeveralMessagesHasABatchSize() {
         Map<String, String> tags = new HashMap<>();
         ActiveMQTracingUtil.putBatchSize(tags, batch(3, true));
@@ -231,6 +333,13 @@ public class ActiveMQSettlementTest {
     private static void track(Session session, int maxRedeliveries, String messageId, int redeliveryCounter) {
         ActiveMQSettlementUtil.track(session, maxRedeliveries, SOURCE,
                 new UnsettledMessage(messageId, redeliveryCounter, "orders", Map.of()));
+    }
+
+    // Tracks one message more than the session keeps, so that the oldest is dropped.
+    private static void trackUpToTheLimitAndOneMore(Session session) {
+        for (int i = 0; i <= ActiveMQObservabilityConstants.MAX_TRACKED_DELIVERIES; i++) {
+            track(session, 6, "ID:" + i, 0);
+        }
     }
 
     // A session the settlement code only uses as a key.

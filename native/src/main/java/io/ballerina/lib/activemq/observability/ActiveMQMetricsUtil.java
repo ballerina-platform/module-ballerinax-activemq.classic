@@ -119,7 +119,7 @@ public final class ActiveMQMetricsUtil {
             return;
         }
         try {
-            EventSource source = EventSource.client(destination);
+            EventSource source = EventSource.producer(destination);
             long size = error == null && message != null ? ActiveMQObservabilityUtil.bodySize(message) : -1;
             recordPublished(connection, source, 1, size, error);
         } catch (Throwable t) {

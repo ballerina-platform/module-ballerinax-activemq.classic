@@ -29,6 +29,7 @@ import io.ballerina.runtime.api.types.RecordType;
 import io.ballerina.runtime.api.types.Type;
 import io.ballerina.runtime.api.types.TypeTags;
 import io.ballerina.runtime.api.types.UnionType;
+import io.ballerina.runtime.api.types.XmlNodeType;
 import io.ballerina.runtime.api.utils.JsonUtils;
 import io.ballerina.runtime.api.utils.StringUtils;
 import io.ballerina.runtime.api.utils.TypeUtils;
@@ -55,7 +56,12 @@ import jakarta.jms.Topic;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Enumeration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -116,6 +122,11 @@ public class MessageMapper {
             Pattern.DOTALL);
     private static final Pattern XML_CHARACTER = Pattern.compile("Unexpected character '.' \\(code \\d+\\)",
             Pattern.DOTALL);
+    // Everything from the first value a conversion error found in a field to the end of the details or the text. A
+    // string value can contain line breaks and text that looks like the next field's diagnostic, so where a value ends
+    // can't be told; the diagnostics after the first are left out with it. The first field and its expected type are
+    // kept: "field 'password' in record 'Account' should be of type 'int', found '"secret"'".
+    private static final Pattern FOUND_VALUE = Pattern.compile(", found '.*?(?=\"\\}$|$)", Pattern.DOTALL);
 
     /** Converts a JMS message to a Ballerina message record shaped by bTypedesc's payload field. */
     public static BMap<BString, Object> toBallerinaMessage(Message message, BTypedesc bTypedesc)
@@ -265,24 +276,25 @@ public class MessageMapper {
      * while a conversion error keeps it in the details, so both are included.
      */
     private static String describe(BError error) {
-        String message = withoutPayloadText(error.getMessage());
+        String message = error.getMessage();
         if (error.getDetails() instanceof BMap<?, ?> details && !details.isEmpty()) {
-            return message + " " + details;
+            message = message + " " + details;
         }
-        return message;
+        return withoutPayloadText(message);
     }
 
     /**
-     * Leaves out the payload text a parse error quotes, which can be sensitive and reaches error messages and logs.
-     * The reason, the expected format and the position are kept. A conversion error names only types, so it has
-     * nothing to leave out.
+     * Leaves out the payload text an error quotes, which can be sensitive and reaches error messages and logs: the
+     * JSON token or XML character a parse error stopped at, and the value a conversion error found in a field. The
+     * reason, the expected format or type, the field and the position are kept.
      */
     static String withoutPayloadText(String message) {
         if (message == null) {
             return null;
         }
         String withoutToken = JSON_TOKEN.matcher(message).replaceAll("unrecognized token$1");
-        return XML_CHARACTER.matcher(withoutToken).replaceAll("Unexpected character");
+        String withoutCharacter = XML_CHARACTER.matcher(withoutToken).replaceAll("Unexpected character");
+        return FOUND_VALUE.matcher(withoutCharacter).replaceAll("");
     }
 
     private static Object getPayloadFromTextMessage(TextMessage message, Type payloadType, int typeTag)
@@ -298,6 +310,14 @@ public class MessageMapper {
         if (TypeTags.isXMLTypeTag(typeTag)) {
             BXml xmlPayload = parseXmlPayload(text);
             if (typeTag == TypeTags.XML_TAG) {
+                // Returned as parsed: a conversion would rewrite a mixed sequence. A sequence constrained to one kind
+                // of item, such as xml<xml:Element>, must hold only that kind.
+                Set<XmlNodeType> allowedKinds = allowedItemKinds(payloadType);
+                if (allowedKinds != null && !holdsOnly(xmlPayload, allowedKinds)) {
+                    throw new ActiveMQDatabindingException(
+                            String.format("Data binding failed: Cannot bind XML payload to type '%s': it holds "
+                                    + "items of another kind", payloadType));
+                }
                 return xmlPayload;
             }
             // An empty sequence is a valid xml:Text, so it's left to the conversion below.
@@ -320,6 +340,61 @@ public class MessageMapper {
                         + "Expected 'string' or 'xml'", payloadType));
     }
 
+    // The kinds of item an xml sequence type allows, such as ELEMENT for xml<xml:Element> or all four for xml; null
+    // for a type this can't tell, which is then returned as parsed, as before.
+    private static Set<XmlNodeType> allowedItemKinds(Type xmlType) {
+        for (Map.Entry<Type, Set<XmlNodeType>> sequenceType : XmlSequenceTypes.ALL) {
+            if (TypeUtils.isSameType(xmlType, sequenceType.getKey())) {
+                return sequenceType.getValue();
+            }
+        }
+        return null;
+    }
+
+    // Whether every item of the XML value is of one of the given kinds. An empty sequence holds none of another kind.
+    private static boolean holdsOnly(BXml xml, Set<XmlNodeType> kinds) {
+        if (xml.getNodeType() != XmlNodeType.SEQUENCE) {
+            return kinds.contains(xml.getNodeType());
+        }
+        for (int i = 0; i < xml.size(); i++) {
+            if (!holdsOnly(xml.getItem(i), kinds)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Every xml sequence type with a constraint made of item kinds, such as xml<xml:Element|xml:Comment>, and the
+    // kinds it allows. Built once, when first needed; if it can't be built, no constraint is checked.
+    private static final class XmlSequenceTypes {
+
+        static final List<Map.Entry<Type, Set<XmlNodeType>>> ALL = build();
+
+        private static List<Map.Entry<Type, Set<XmlNodeType>>> build() {
+            try {
+                List<XmlNodeType> kinds = List.of(XmlNodeType.ELEMENT, XmlNodeType.COMMENT, XmlNodeType.PI,
+                        XmlNodeType.TEXT);
+                List<Type> itemTypes = List.of(PredefinedTypes.TYPE_ELEMENT, PredefinedTypes.TYPE_COMMENT,
+                        PredefinedTypes.TYPE_PROCESSING_INSTRUCTION, PredefinedTypes.TYPE_TEXT);
+                List<Map.Entry<Type, Set<XmlNodeType>>> types = new ArrayList<>();
+                for (int mask = 1; mask < 1 << kinds.size(); mask++) {
+                    List<Type> members = new ArrayList<>();
+                    Set<XmlNodeType> allowed = EnumSet.noneOf(XmlNodeType.class);
+                    for (int i = 0; i < kinds.size(); i++) {
+                        if ((mask & (1 << i)) != 0) {
+                            members.add(itemTypes.get(i));
+                            allowed.add(kinds.get(i));
+                        }
+                    }
+                    Type constraint = members.size() == 1 ? members.get(0) : TypeCreator.createUnionType(members);
+                    types.add(Map.entry(TypeCreator.createXMLType(constraint, false), Set.copyOf(allowed)));
+                }
+                return List.copyOf(types);
+            } catch (RuntimeException e) {
+                return List.of();
+            }
+        }
+    }
     /**
      * Parses a TextMessage body as XML. The body is parsed as a fragment inside a wrapper element, which keeps
      * leading and trailing whitespace as text items (document parsing drops it). A body that starts with an XML
@@ -379,7 +454,8 @@ public class MessageMapper {
                         key, value.getClass().getSimpleName()));
             }
         }
-        if (typeTag == TypeTags.RECORD_TYPE_TAG) {
+        // A record or a narrower map, such as map<string>, must hold only entries of its types.
+        if (typeTag == TypeTags.RECORD_TYPE_TAG || typeTag == TypeTags.MAP_TAG) {
             return ValueUtils.convert(payload, payloadType);
         }
         return payload;
@@ -414,12 +490,21 @@ public class MessageMapper {
         return ValueUtils.convert(JsonUtils.parse(jsonString), payloadType);
     }
 
-    private static RecordType resolveRecordType(Type describingType) {
-        if (describingType.isReadOnly()) {
-            return (RecordType) TypeUtils.getReferredType(
-                    ((IntersectionType) describingType).getConstituentTypes().get(0));
+    // The record type a typedesc<Message> describes. A named type can be described by a reference to it, and a
+    // read-only target by an intersection whose record constituent may be at any position.
+    private static RecordType resolveRecordType(Type describingType) throws JMSException {
+        Type type = TypeUtils.getReferredType(describingType);
+        if (type instanceof IntersectionType intersection) {
+            for (Type constituent : intersection.getConstituentTypes()) {
+                if (TypeUtils.getReferredType(constituent) instanceof RecordType recordType) {
+                    return recordType;
+                }
+            }
         }
-        return (RecordType) describingType;
+        if (type instanceof RecordType recordType) {
+            return recordType;
+        }
+        throw new JMSException("Unsupported message type: " + describingType);
     }
 
     /** Converts a JMS destination to a Destination record, stashing the native object for reuse by toJmsDestination. */
@@ -530,6 +615,10 @@ public class MessageMapper {
         }
         Object scheduledRepeat = bMsg.get(SCHEDULED_REPEAT);
         if (scheduledRepeat instanceof Long l) {
+            // Narrowing would wrap a value outside the int range, such as -4294967296 to 0, past ActiveMQ's checks.
+            if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
+                throw new JMSException("scheduledRepeat must be between 0 and the broker's limit, but was " + l);
+            }
             jmsMsg.setIntProperty(AMQ_SCHEDULED_REPEAT, l.intValue());
         }
         Object scheduledCron = bMsg.get(SCHEDULED_CRON);

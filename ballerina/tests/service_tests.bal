@@ -264,3 +264,66 @@ isolated function testMessageSelectorService() returns error? {
             "'service-selector-queue' should receive only messages matching selector");
     }
 }
+
+isolated int exclusiveTopicServiceReceivedMsgCount = 0;
+
+@test:Config {
+    groups: ["service"]
+}
+isolated function testExclusiveTopicService() returns error? {
+    Service consumerSvc = @ServiceConfig {
+        topicName: "service-exclusive-topic",
+        exclusive: true
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            _ = message;
+            lock {
+                exclusiveTopicServiceReceivedMsgCount += 1;
+            }
+        }
+    };
+    check activemqListener.attach(consumerSvc, "test-exclusive-topic-service");
+
+    check sendToTopic(BROKER_URL, "service-exclusive-topic", "Exclusive topic message");
+
+    boolean received = waitUntil(isolated function() returns boolean {
+        lock {
+            return exclusiveTopicServiceReceivedMsgCount == 1;
+        }
+    });
+    test:assertTrue(received, "'service-exclusive-topic' did not receive the expected message");
+}
+
+isolated string? nonTransactedCallerCommitError = ();
+
+@test:Config {
+    groups: ["service"]
+}
+isolated function testCallerCommitInNonTransactedService() returns error? {
+    Service consumerSvc = @ServiceConfig {
+        queueName: "service-notx-commit-queue"
+    } service object {
+        remote function onMessage(Message message, Caller caller) returns error? {
+            _ = message;
+            Error? committed = caller->'commit();
+            lock {
+                nonTransactedCallerCommitError = committed is Error ? committed.message() : "no error";
+            }
+        }
+    };
+    check activemqListener.attach(consumerSvc, "test-notx-commit-service");
+
+    check sendToQueue(BROKER_URL, "service-notx-commit-queue", "commit outside a transacted session");
+
+    boolean done = waitUntil(isolated function() returns boolean {
+        lock {
+            return nonTransactedCallerCommitError !is ();
+        }
+    });
+    test:assertTrue(done, "onMessage did not run");
+    lock {
+        string? commitError = nonTransactedCallerCommitError;
+        test:assertTrue(commitError is string && commitError.includes("Not a transacted session"),
+            string `commit in a non-transacted service should fail, got: ${commitError ?: "nothing"}`);
+    }
+}

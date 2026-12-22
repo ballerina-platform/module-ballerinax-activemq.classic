@@ -110,6 +110,8 @@ final class TransactionBlock implements BallerinaTransactionContext {
         }
         for (SessionTransactionContext sessionContext : sessions) {
             Outcome outcome = Outcome.ROLLED_BACK;
+            // What the commit or rollback settles: a message the session receives during it is left for later.
+            sessionContext.captureSettlement();
             try {
                 if (failure == null) {
                     sessionContext.commitInBlock();
@@ -141,6 +143,7 @@ final class TransactionBlock implements BallerinaTransactionContext {
     public void rollback() {
         for (SessionTransactionContext sessionContext : end()) {
             BError rollbackFailure = null;
+            sessionContext.captureSettlement();
             try {
                 rollbackFailure = rollbackSession(sessionContext);
             } finally {
