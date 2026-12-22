@@ -28,8 +28,8 @@ The fastest way to get a broker running is Docker:
 ```bash
 docker run -d \
   --name activemq-local \
-  -p 61616:61616 \
-  -p 8161:8161 \
+  -p 127.0.0.1:61616:61616 \
+  -p 127.0.0.1:8161:8161 \
   -e ACTIVEMQ_ADMIN_LOGIN=admin \
   -e ACTIVEMQ_ADMIN_PASSWORD=admin \
   apache/activemq-classic:6.2.0
