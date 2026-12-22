@@ -63,6 +63,10 @@ public final class Listener {
     static final String LISTENER_STARTED = "listener.started";
     static final String DURABLE = "DURABLE";
 
+    // Guards which attachment a service object is registered with: each listener has its own service list lock, and one
+    // service can be attached to several listeners.
+    private static final Object REGISTRATION_LOCK = new Object();
+
     private Listener() {
     }
 
@@ -143,17 +147,13 @@ public final class Listener {
             // Under the list's lock, so that start() either has this service in its copy or this sees it started.
             synchronized (services) {
                 boolean started = Boolean.TRUE.equals(bListener.getNativeData(LISTENER_STARTED));
-                // Set if this service was attached before, and put back if this attachment fails.
-                Object previousService = bService.getNativeData(NATIVE_SERVICE);
-                Object previousReceiver = bService.getNativeData(NATIVE_RECEIVER);
+                Registration registration = new Registration(bService, nativeService, receiver);
                 completeAttachment(started, receiver, consumer, session, () -> {
-                    bService.addNativeData(NATIVE_SERVICE, nativeService);
-                    bService.addNativeData(NATIVE_RECEIVER, receiver);
+                    registration.publish();
                     services.add(bService);
                 }, () -> {
                     services.remove(bService);
-                    bService.addNativeData(NATIVE_SERVICE, previousService);
-                    bService.addNativeData(NATIVE_RECEIVER, previousReceiver);
+                    registration.undo();
                 }, () -> cleanupPerformed.set(true));
             }
         } catch (JMSException | RuntimeException e) {
@@ -164,6 +164,40 @@ public final class Listener {
             return createError(ACTIVEMQ_ERROR, String.format("Failed to attach service to listener: %s", errorMsg), e);
         }
         return null;
+    }
+
+    /** Registers a service object with one attachment, and puts back its earlier registration if that one fails. */
+    static final class Registration {
+        private final BObject bService;
+        private final Object nativeService;
+        private final Object receiver;
+        private Object previousService;
+        private Object previousReceiver;
+
+        Registration(BObject bService, Object nativeService, Object receiver) {
+            this.bService = bService;
+            this.nativeService = nativeService;
+            this.receiver = receiver;
+        }
+
+        void publish() {
+            synchronized (REGISTRATION_LOCK) {
+                previousService = bService.getNativeData(NATIVE_SERVICE);
+                previousReceiver = bService.getNativeData(NATIVE_RECEIVER);
+                bService.addNativeData(NATIVE_SERVICE, nativeService);
+                bService.addNativeData(NATIVE_RECEIVER, receiver);
+            }
+        }
+
+        void undo() {
+            synchronized (REGISTRATION_LOCK) {
+                // Another listener may have attached the service since: its registration stays.
+                if (bService.getNativeData(NATIVE_RECEIVER) == receiver) {
+                    bService.addNativeData(NATIVE_SERVICE, previousService);
+                    bService.addNativeData(NATIVE_RECEIVER, previousReceiver);
+                }
+            }
+        }
     }
 
     static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer, Session session,

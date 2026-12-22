@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.runtime.api.values.BObject;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
@@ -26,6 +27,7 @@ import org.testng.annotations.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -77,6 +79,34 @@ public class ListenerTest {
     }
 
     @Test
+    public void aFailedAttachmentPutsBackTheEarlierRegistration() {
+        Map<String, Object> nativeData = new HashMap<>();
+        BObject service = serviceWith(nativeData);
+        new Listener.Registration(service, "service 1", "receiver 1").publish();
+        Listener.Registration failed = new Listener.Registration(service, "service 2", "receiver 2");
+
+        failed.publish();
+        failed.undo();
+
+        assertEquals(nativeData, Map.of(Listener.NATIVE_SERVICE, "service 1",
+                Listener.NATIVE_RECEIVER, "receiver 1"));
+    }
+
+    @Test
+    public void aFailedAttachmentKeepsTheRegistrationOfAnotherListener() {
+        Map<String, Object> nativeData = new HashMap<>();
+        BObject service = serviceWith(nativeData);
+        Listener.Registration failed = new Listener.Registration(service, "service 1", "receiver 1");
+
+        failed.publish();
+        new Listener.Registration(service, "service 2", "receiver 2").publish();
+        failed.undo();
+
+        assertEquals(nativeData, Map.of(Listener.NATIVE_SERVICE, "service 2",
+                Listener.NATIVE_RECEIVER, "receiver 2"));
+    }
+
+    @Test
     public void destinationOptionStartsTheQueryString() {
         assertEquals(Listener.withDestinationOption("orders", "consumer.exclusive=true"),
                 "orders?consumer.exclusive=true");
@@ -111,6 +141,18 @@ public class ListenerTest {
         assertEquals(Listener.withDestinationOption("orders?Consumer.exclusive=false&consumer.exclusives=1",
                 "consumer.exclusive=true"),
                 "orders?Consumer.exclusive=false&consumer.exclusives=1&consumer.exclusive=true");
+    }
+
+    private static BObject serviceWith(Map<String, Object> nativeData) {
+        return (BObject) Proxy.newProxyInstance(BObject.class.getClassLoader(), new Class<?>[] {BObject.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getNativeData" -> nativeData.get((String) args[0]);
+                    case "addNativeData" -> {
+                        nativeData.put((String) args[0], args[1]);
+                        yield null;
+                    }
+                    default -> throw new AssertionError("Unexpected operation: " + method.getName());
+                });
     }
 
     private static <T> T closeTrackingProxy(Class<T> type, String name, List<String> closeOrder) {
