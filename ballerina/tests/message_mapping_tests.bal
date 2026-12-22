@@ -274,3 +274,132 @@ function testAcknowledgingAMessageNotReceivedIsANoOp() returns error? {
     check consumer->close();
     test:assertEquals(acknowledged, (), "a message the consumer didn't receive has nothing to acknowledge");
 }
+
+type BinaryFormatMessage record {|
+    *Message;
+    "binary" format?;
+|};
+
+type CorrelatedMessage record {|
+    *Message;
+    string correlationId;
+|};
+
+type StringPropertiesMessage record {|
+    *Message;
+    map<string> properties?;
+|};
+
+type FourByteMessage record {|
+    *Message;
+    byte[4] payload;
+|};
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testNarrowedFieldsAreChecked() returns error? {
+    string queueName = "it.mapping.narrowedfields.queue";
+    check drainQueue(queueName);
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName});
+
+    check sendOne(queueName, "text");
+    BinaryFormatMessage|Error? wrongFormat = consumer->receive(5000);
+    test:assertTrue(wrongFormat is Error, "a text message should not bind to a \"binary\" format");
+    if wrongFormat is Error {
+        test:assertTrue(wrongFormat.message().includes("Cannot bind field 'format'"), wrongFormat.message());
+    }
+
+    check sendOne(queueName, "text");
+    CorrelatedMessage|Error? notCorrelated = consumer->receive(5000);
+    test:assertTrue(notCorrelated is Error, "a required field the message has no value for should be an error");
+    if notCorrelated is Error {
+        test:assertTrue(notCorrelated.message().includes("required field 'correlationId'"), notCorrelated.message());
+    }
+
+    check sendOne(queueName, "text", correlationId = "c-1", properties = {region: "eu"});
+    StringPropertiesMessage? narrowed = check consumer->receive(5000);
+    map<string>? properties = narrowed?.properties;
+    test:assertEquals(properties, {region: "eu"});
+    check consumer->close();
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testFixedLengthBytesPayload() returns error? {
+    string queueName = "it.mapping.fixedbytes.queue";
+    check drainQueue(queueName);
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName});
+
+    check sendBytesToQueue(brokerUrl, queueName, [1, 2, 3, 200]);
+    FourByteMessage? exact = check consumer->receive(5000);
+    test:assertEquals(exact?.payload, [1, 2, 3, 200]);
+
+    byte[][] otherLengths = [[1, 2], [1, 2, 3, 4, 5, 6]];
+    foreach byte[] body in otherLengths {
+        check sendBytesToQueue(brokerUrl, queueName, body);
+        FourByteMessage|Error? received = consumer->receive(5000);
+        test:assertTrue(received is Error, string `${body.length()} bytes should not bind to byte[4]`);
+    }
+    check consumer->close();
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testReadOnlyMessageIsImmutable() returns error? {
+    string queueName = "it.mapping.readonly.queue";
+    check drainQueue(queueName);
+    check sendOne(queueName, {key: "value"}, correlationId = "before", properties = {region: "eu"});
+    MessageConsumer consumer = check new (brokerUrl,
+        username = username, password = password, destination = {queueName}, ackMode = CLIENT_ACKNOWLEDGE);
+
+    (Message & readonly)? received = check consumer->receive(5000);
+    if received is () {
+        return error("no message arrived");
+    }
+    test:assertEquals(received.payload, {key: "value"});
+    Message asMutable = received;
+    error? change = trap setCorrelationId(asMutable, "after");
+    test:assertTrue(change is error, "a read-only message should not be changeable");
+    test:assertEquals(received.correlationId, "before");
+    // The record still refers to its JMS message.
+    check consumer->acknowledge(received);
+    check consumer->close();
+
+    MessageConsumer again = check new (brokerUrl,
+        username = username, password = password, destination = {queueName});
+    Message? left = check again->receive(1000);
+    check again->close();
+    test:assertTrue(left is (), "the acknowledged message should not be redelivered");
+}
+
+function setCorrelationId(Message message, string correlationId) {
+    message.correlationId = correlationId;
+}
+
+@test:Config {
+    groups: ["integration", "dataBinding"]
+}
+function testSendUsesAnEditedDestinationName() returns error? {
+    string original = "it.mapping.originaldest.queue";
+    string edited = "it.mapping.editeddest.queue";
+    check drainQueue(original);
+    check drainQueue(edited);
+    check sendOne(original, "first");
+    Destination? destination = (check receiveOne(original)).destination;
+    if destination !is Queue {
+        return error("the message should have come from a queue");
+    }
+
+    destination.queueName = edited;
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send("second", destination);
+    check producer->close();
+
+    Message received = check receiveOne(edited);
+    test:assertEquals(received.payload, "second".toBytes());
+}

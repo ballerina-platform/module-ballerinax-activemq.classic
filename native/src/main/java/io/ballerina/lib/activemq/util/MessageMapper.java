@@ -21,7 +21,9 @@ package io.ballerina.lib.activemq.util;
 import io.ballerina.lib.activemq.observability.ActiveMQObservabilityUtil;
 import io.ballerina.runtime.api.creators.TypeCreator;
 import io.ballerina.runtime.api.creators.ValueCreator;
+import io.ballerina.runtime.api.flags.SymbolFlags;
 import io.ballerina.runtime.api.types.ArrayType;
+import io.ballerina.runtime.api.types.Field;
 import io.ballerina.runtime.api.types.IntersectionType;
 import io.ballerina.runtime.api.types.MapType;
 import io.ballerina.runtime.api.types.PredefinedTypes;
@@ -70,6 +72,7 @@ import static io.ballerina.lib.activemq.util.ActiveMQConstants.AMQ_SCHEDULED_CRO
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.AMQ_SCHEDULED_DELAY;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.AMQ_SCHEDULED_PERIOD;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.AMQ_SCHEDULED_REPEAT;
+import static io.ballerina.lib.activemq.util.ActiveMQConstants.BMESSAGE_NAME;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.CORRELATION_ID;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.DELIVERY_TIME_FIELD;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.DESTINATION_FIELD;
@@ -131,7 +134,13 @@ public class MessageMapper {
     /** Converts a JMS message to a Ballerina message record shaped by bTypedesc's payload field. */
     public static BMap<BString, Object> toBallerinaMessage(Message message, BTypedesc bTypedesc)
             throws JMSException {
-        return toBallerinaMessage(message, resolveRecordType(bTypedesc.getDescribingType()));
+        Type describingType = bTypedesc.getDescribingType();
+        BMap<BString, Object> result = toBallerinaMessage(message, resolveRecordType(describingType));
+        if (TypeUtils.getReferredType(describingType).isReadOnly()) {
+            // A read-only target, such as Message & readonly. Native data can still be added to a frozen record.
+            result.freezeDirect();
+        }
+        return result;
     }
 
     /** Converts a JMS message to a message record of the given shape; shared by receive() and the listener. */
@@ -144,8 +153,55 @@ public class MessageMapper {
                 .getFieldType());
         result.put(MESSAGE_PAYLOAD, getPayloadWithIntendedType(message, payloadType));
         result.put(FORMAT_FIELD, resolveFormat(message));
+        bindNarrowedFields(result, recordType);
         result.addNativeData(NATIVE_MESSAGE, message);
         return result;
+    }
+
+    /**
+     * Makes every field but the payload, which is already converted, conform to a target that narrows it. Putting a
+     * value into a record from native code doesn't check it against the field's type, so without this a field typed
+     * {@code "binary"} could hold {@code "text"}, and a required field could be missing.
+     */
+    private static void bindNarrowedFields(BMap<BString, Object> result, RecordType recordType) {
+        for (Map.Entry<String, Field> entry : recordType.getFields().entrySet()) {
+            Field field = entry.getValue();
+            Field messageField = MessageFields.ALL.get(entry.getKey());
+            if (MESSAGE_PAYLOAD.getValue().equals(entry.getKey()) || messageField == null) {
+                continue;
+            }
+            BString name = StringUtils.fromString(entry.getKey());
+            if (!result.containsKey(name)) {
+                if (!SymbolFlags.isFlagOn(field.getFlags(), SymbolFlags.OPTIONAL)) {
+                    throw new ActiveMQDatabindingException(String.format(
+                            "Data binding failed: the message has no value for the required field '%s'", name));
+                }
+                continue;
+            }
+            if (TypeUtils.isSameType(field.getFieldType(), messageField.getFieldType())) {
+                continue;
+            }
+            Object value = result.get(name);
+            try {
+                Object converted = ValueUtils.convert(value, field.getFieldType());
+                if (value instanceof BMap<?, ?> original && converted instanceof BMap<?, ?> copy
+                        && original.getNativeData(NATIVE_DESTINATION) != null) {
+                    copy.addNativeData(NATIVE_DESTINATION, original.getNativeData(NATIVE_DESTINATION));
+                }
+                result.put(name, converted);
+            } catch (BError bError) {
+                throw new ActiveMQDatabindingException(String.format(
+                        "Data binding failed: Cannot bind field '%s' to type '%s': %s", name, field.getFieldType(),
+                        describe(bError)));
+            }
+        }
+    }
+
+    // The fields of classic:Message, read when a message is first bound.
+    private static final class MessageFields {
+
+        static final Map<String, Field> ALL = ((RecordType) TypeUtils.getReferredType(
+                ValueCreator.createRecordValue(getModule(), BMESSAGE_NAME).getType())).getFields();
     }
 
     /** Populates every Message field except {@code payload}/{@code format}, shared by both receive paths. */
@@ -483,7 +539,18 @@ public class MessageMapper {
         if (typeTag == TypeTags.ARRAY_TAG
                 && TypeUtils.getReferredType(((ArrayType) payloadType).getElementType()).getTag()
                         == TypeTags.BYTE_TAG) {
-            return ValueCreator.createArrayValue(bytes);
+            BArray payload = ValueCreator.createArrayValue(bytes);
+            ArrayType arrayType = (ArrayType) payloadType;
+            if (arrayType.getState() != ArrayType.ArrayState.CLOSED) {
+                return payload;
+            }
+            // Checked first, because converting to a fixed length, such as byte[4], pads a shorter value with zeros.
+            if (bytes.length != arrayType.getSize()) {
+                throw new ActiveMQDatabindingException(String.format(
+                        "Data binding failed: Cannot bind a BytesMessage of %d bytes to type '%s'", bytes.length,
+                        payloadType));
+            }
+            return ValueUtils.convert(payload, payloadType);
         }
 
         String jsonString = new String(bytes, StandardCharsets.UTF_8);
@@ -539,14 +606,18 @@ public class MessageMapper {
         return topic;
     }
 
-    /** Creates a JMS Destination, reusing a stashed native destination if present, else building one by name. */
+    /**
+     * Creates a JMS Destination, reusing the native destination the record was created from, else building one by
+     * name. The record can be edited, so the native destination is reused only while the record still describes it.
+     */
     public static Destination toJmsDestination(Session session, BMap<BString, Object> destination)
             throws JMSException {
         Object nativeDestination = destination.getNativeData(NATIVE_DESTINATION);
-        if (nativeDestination instanceof Destination jmsDestination) {
+        boolean temporary = destination.get(TEMPORARY) instanceof Boolean b && b;
+        if (nativeDestination instanceof Destination jmsDestination
+                && describes(destination, temporary, jmsDestination)) {
             return jmsDestination;
         }
-        boolean temporary = destination.get(TEMPORARY) instanceof Boolean b && b;
         Object topicName = destination.get(TOPIC_NAME);
         if (topicName instanceof BString topic) {
             return temporary ? session.createTemporaryTopic() : session.createTopic(topic.getValue());
@@ -556,6 +627,19 @@ public class MessageMapper {
             return temporary ? session.createTemporaryQueue() : session.createQueue(queue.getValue());
         }
         throw new JMSException("Invalid destination: expected queueName or topicName");
+    }
+
+    private static boolean describes(BMap<BString, Object> record, boolean temporary, Destination destination)
+            throws JMSException {
+        if (temporary || destination instanceof TemporaryQueue || destination instanceof TemporaryTopic) {
+            // The name of a temporary destination is ignored, because the broker assigns it.
+            return temporary && (destination instanceof TemporaryQueue || destination instanceof TemporaryTopic);
+        }
+        if (destination instanceof Queue queue && record.get(QUEUE_NAME) instanceof BString name) {
+            return name.getValue().equals(queue.getQueueName());
+        }
+        return destination instanceof Topic topic && record.get(TOPIC_NAME) instanceof BString name
+                && name.getValue().equals(topic.getTopicName());
     }
 
     /** Converts a Message record to a JMS message, mapping headers, properties, and scheduler properties. */
