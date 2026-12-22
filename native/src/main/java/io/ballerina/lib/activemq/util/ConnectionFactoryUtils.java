@@ -104,6 +104,24 @@ public final class ConnectionFactoryUtils {
         return factory;
     }
 
+    /** Reads a policy field that ActiveMQ takes as a Java int. */
+    static int intValue(BMap<BString, Object> policy, BString field) {
+        return (int) inRange(policy, field, Integer.MIN_VALUE, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Reads a policy field that ActiveMQ takes as a narrower type than the 64-bit Ballerina int. Narrowing a value
+     * outside the range would silently change it, such as 4294967296 to 0, so it is an error.
+     */
+    static long inRange(BMap<BString, Object> policy, BString field, long min, long max) {
+        long value = policy.getIntValue(field);
+        if (value < min || value > max) {
+            throw new IllegalArgumentException(String.format("%s is out of range: it must be between %d and %d, "
+                    + "but was %d", field, min, max, value));
+        }
+        return value;
+    }
+
     private static ActiveMQPrefetchPolicy buildPrefetchPolicy(PrefetchPolicyConfig config) {
         ActiveMQPrefetchPolicy policy = new ActiveMQPrefetchPolicy();
         policy.setQueuePrefetch(config.queuePrefetchSize());

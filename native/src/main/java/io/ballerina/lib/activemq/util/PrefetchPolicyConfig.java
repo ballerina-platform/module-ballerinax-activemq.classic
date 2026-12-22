@@ -25,6 +25,7 @@ import static io.ballerina.lib.activemq.util.ActiveMQConstants.DURABLE_TOPIC_PRE
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.OPTIMIZE_DURABLE_TOPIC_PREFETCH_SIZE;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.QUEUE_PREFETCH;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.TOPIC_PREFETCH;
+import static io.ballerina.lib.activemq.util.ConnectionFactoryUtils.intValue;
 
 public record PrefetchPolicyConfig(
         int queuePrefetchSize,
@@ -34,10 +35,10 @@ public record PrefetchPolicyConfig(
 ) {
     public PrefetchPolicyConfig(BMap<BString, Object> prefetchPolicyMap) {
         this(
-                prefetchPolicyMap.getIntValue(QUEUE_PREFETCH).intValue(),
-                prefetchPolicyMap.getIntValue(TOPIC_PREFETCH).intValue(),
-                prefetchPolicyMap.getIntValue(DURABLE_TOPIC_PREFETCH).intValue(),
-                prefetchPolicyMap.getIntValue(OPTIMIZE_DURABLE_TOPIC_PREFETCH_SIZE).intValue()
+                intValue(prefetchPolicyMap, QUEUE_PREFETCH),
+                intValue(prefetchPolicyMap, TOPIC_PREFETCH),
+                intValue(prefetchPolicyMap, DURABLE_TOPIC_PREFETCH),
+                intValue(prefetchPolicyMap, OPTIMIZE_DURABLE_TOPIC_PREFETCH_SIZE)
         );
     }
 }
