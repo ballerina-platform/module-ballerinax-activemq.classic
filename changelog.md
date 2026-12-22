@@ -72,6 +72,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `SendOptions.scheduledRepeat` being documented as repeating forever at `-1`: ActiveMQ rejects a negative
   value, and the send returns an error. A value outside the `int` range, which wrapped to another value, now
   returns an error too.
+- Fixed `PrefetchPolicy` and `RedeliveryPolicy` values above the 32-bit range silently becoming other values, such as
+  `4294967296` becoming `0`. Such a count now returns an error, and delays are no longer limited to that range.
+- Fixed a service attached to a started `Listener` failing to `detach` itself in the `onMessage` of a message that
+  arrived while it was being attached.
+- Fixed `gracefulStop` and `immediateStop` called from an `onMessage` that then runs for more than 30 seconds leaving
+  the connection open.
+- Fixed a consumer that fails to close leaving its session open when a service is detached or its `Listener` stops.
+  `detach` now returns the failure.
+- Fixed `receive` returning a record that doesn't match a target type that narrows a field other than `payload`, or
+  a fixed-length `byte[]` payload such as `byte[4]`. Such a mismatch now returns a data binding error.
+- Fixed `receive` panicking for a read-only target type, such as `classic:Message & readonly`. It now returns an
+  immutable message.
+- Fixed a send to a received message's destination, or with its `replyTo`, ignoring a changed queue or topic name.
 - Fixed a `Listener` losing messages while stopping. In `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE`
   modes, messages delivered during `gracefulStop()`, `immediateStop()` or `detach()`, or after `onError`
   panicked, were acknowledged without reaching `onMessage`. They now stay on the broker for queues and

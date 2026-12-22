@@ -141,7 +141,7 @@ The prefetch policy sets how many messages the broker pushes to a client ahead o
 | `durableTopicPrefetchSize` | `100` | Durable topic subscriptions |
 | `optimizeDurableTopicPrefetchSize` | `1000` | Durable topics when fast consumption is expected |
 
-Negative values return an error at initialization.
+Negative values, and values above `2147483647`, return an error at initialization.
 
 ### 2.5. Redelivery Policy
 
@@ -149,7 +149,7 @@ The redelivery policy controls how a message is retried after it is rolled back,
 
 | Field of `classic:RedeliveryPolicy` | Default | Description | Valid values |
 |---|---|---|---|
-| `maximumRedeliveries` | `6` | Retries before the message is dead-lettered. `-1` means unlimited. | `-1` or greater |
+| `maximumRedeliveries` | `6` | Retries before the message is dead-lettered. `-1` means unlimited. | `-1` to `2147483647` |
 | `initialRedeliveryDelay` | `1000` | Delay in milliseconds before the first retry. | `0` or greater |
 | `redeliveryDelay` | `1000` | Base delay in milliseconds between retries. | `0` or greater |
 | `maximumRedeliveryDelay` | `-1` | Upper limit on the delay in milliseconds. `-1` means no limit. | `-1` or greater |
@@ -159,7 +159,7 @@ The redelivery policy controls how a message is retried after it is rolled back,
 | `collisionAvoidancePercent` | `15` | Percentage of randomness to apply. | `0` to `100` |
 | `preDispatchCheck` | `true` | Checks the dispatch policy before redelivering. | |
 
-A policy can be set on the connection, or per service through `classic:ServiceConfig`. The per-service policy overrides the connection policy. Values outside the valid range return an error at initialization for a connection-level policy. A per-service policy isn't validated.
+A policy can be set on the connection, or per service through `classic:ServiceConfig`. The per-service policy overrides the connection policy. Values outside the valid range return an error at initialization for a connection-level policy. A per-service policy isn't validated, except that a count or percentage too large for ActiveMQ returns an error when the service is attached.
 
 ## 3. Destinations
 
@@ -276,7 +276,9 @@ Additional rules:
 - Union types other than `anydata` are not bound from a `TextMessage` or `MapMessage`.
 - A `MapMessage` entry that can't be represented as a `classic:Property` is dropped with a logged warning.
 - Other JMS message types can only be received as `anydata`. A plain `Message` has no body and arrives as an empty `byte[]`. An `ObjectMessage` holding a string arrives as UTF-8 `byte[]`. A `StreamMessage`, or an `ObjectMessage` holding any other non-null value, returns an error. Any other declared type is an error.
-- `receive` and `receiveNoWait` accept a read-only target type, such as `classic:Message & readonly`, but the returned value isn't actually read-only. A service's `onMessage` parameter can't be a read-only type, and attaching such a service returns an error.
+- A `byte[]` type with a fixed length, such as `byte[4]`, only binds a body of that length.
+- `receive` and `receiveNoWait` accept a target type that narrows other fields, such as a required `correlationId`. A message whose value doesn't fit, or that has none for a required field, returns an error.
+- `receive` and `receiveNoWait` accept a read-only target type, such as `classic:Message & readonly`, and return an immutable value. A service's `onMessage` parameter can't be a read-only type, and attaching such a service returns an error.
 
 A failed conversion is returned as a `classic:Error` by `receive` and `receiveNoWait`. For a service, see [Message Dispatch and Failure Handling](#75-message-dispatch-and-failure-handling).
 
@@ -375,7 +377,7 @@ With `SESSION_TRANSACTED`, a `receive` or `acknowledge` inside a Ballerina `tran
 | `gracefulStop() returns Error?` | Stops each service's consumption the same way as `detach`, closes its consumer and session, then closes the connection. |
 | `immediateStop() returns Error?` | In this version, behaves the same as `gracefulStop`. |
 
-Closing a service's consumer and session is limited to 30 seconds. If that limit is exceeded, the operation returns an error.
+Closing a service's consumer and session is limited to 30 seconds. If that limit is exceeded, the operation returns an error. When the listener is stopped from a service's `onMessage`, the connection is closed once that `onMessage` returns, however long it takes. `detach` also returns an error if closing the consumer or session fails.
 
 ### 7.2. Service Configuration
 
