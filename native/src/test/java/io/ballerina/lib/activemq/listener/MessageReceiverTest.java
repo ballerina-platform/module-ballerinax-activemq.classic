@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 import org.testng.annotations.Test;
@@ -31,6 +32,8 @@ import java.util.concurrent.TimeUnit;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 
 public class MessageReceiverTest {
@@ -96,6 +99,56 @@ public class MessageReceiverTest {
 
         // Only the stop cleared the listener; nothing registered it again.
         assertEquals(listeners, Collections.singletonList(null));
+    }
+
+    @Test(timeOut = 20000)
+    public void aStopThatCantClearTheListenerStillCloses() throws Exception {
+        CountDownLatch closed = new CountDownLatch(1);
+        MessageConsumer consumer = (MessageConsumer) Proxy.newProxyInstance(MessageConsumer.class.getClassLoader(),
+                new Class<?>[] {MessageConsumer.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "setMessageListener" -> throw new JMSException("listener not cleared");
+                    case "close" -> {
+                        closed.countDown();
+                        yield null;
+                    }
+                    default -> throw new AssertionError("Unexpected JMS operation: " + method.getName());
+                });
+
+        assertFalse(new MessageReceiver(session(), consumer, null).stop());
+
+        assertEquals(closed.getCount(), 0L);
+    }
+
+    @Test(timeOut = 20000)
+    public void waitingForAReceiverThatIsntStoppedReturnsAtOnce() throws Exception {
+        new MessageReceiver(session(), consumer(() -> { }), null).awaitClosed();
+    }
+
+    @Test(timeOut = 20000)
+    public void anInterruptedStopKeepsTheInterrupt() throws Exception {
+        CountDownLatch finishClose = new CountDownLatch(1);
+        MessageReceiver receiver = new MessageReceiver(session(), consumer(finishClose::await), null);
+
+        Thread.currentThread().interrupt();
+        receiver.stop();
+
+        // Clears the flag too, so that it doesn't leak into the next test.
+        assertTrue(Thread.interrupted(), "the interrupt should be kept for the caller");
+        finishClose.countDown();
+        receiver.awaitClosed();
+    }
+
+    @Test
+    public void aNestedDeliveryRestoresTheOuterOne() {
+        MessageReceiver outer = new MessageReceiver(session(), consumer(() -> { }), null);
+        MessageReceiver inner = new MessageReceiver(session(), consumer(() -> { }), null);
+
+        outer.whileDelivering(() -> {
+            inner.whileDelivering(() -> assertSame(MessageReceiver.currentDelivery(), inner));
+            assertSame(MessageReceiver.currentDelivery(), outer);
+        });
+
+        assertNull(MessageReceiver.currentDelivery());
     }
 
     @FunctionalInterface

@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import ballerina/io;
 import ballerina/test;
 
 // Tests for listener services whose acknowledgements take part in Ballerina `transaction` blocks.
@@ -23,8 +24,16 @@ final MessageProducer listenerTxOutProducer = check new (BROKER_URL, transacted 
 // Attaches `svc` to a new listener and starts it.
 function startService(Service svc) returns Listener|error {
     Listener txListener = check new (BROKER_URL);
-    check txListener.attach(svc);
-    check txListener.'start();
+    do {
+        check txListener.attach(svc);
+        check txListener.'start();
+    } on fail error e {
+        Error? stopped = txListener.gracefulStop();
+        if stopped is Error {
+            io:println("Failed to stop the listener: ", stopped.message());
+        }
+        return e;
+    }
     return txListener;
 }
 

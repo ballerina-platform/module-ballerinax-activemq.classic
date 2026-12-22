@@ -398,3 +398,57 @@ function testItListenerOnMessagePanicDoesNotGoToOnError() returns error? {
 function cleanupItListener() {
     do { check itListener.gracefulStop(); } on fail { }
 }
+
+isolated int returnedOnErrorCount = 0;
+isolated int afterReturnedOnErrorCount = 0;
+
+@test:Config {
+    groups: ["integration"]
+}
+function testItOnErrorReturningAnErrorKeepsTheServiceRunning() returns error? {
+    string queueName = "it.onerror.returns.error.queue";
+    check drainQueue(queueName);
+    Service svc = @ServiceConfig {
+        queueName: "it.onerror.returns.error.queue"
+    } service object {
+        remote function onMessage(record {|*Message; string payload;|} message) returns error? {
+            if message.payload == "text" {
+                lock {
+                    afterReturnedOnErrorCount += 1;
+                }
+            }
+        }
+
+        remote function onError(Error err) returns error? {
+            if err.message().startsWith("Data binding failed") {
+                lock {
+                    returnedOnErrorCount += 1;
+                }
+            }
+            return error("onError failed too");
+        }
+    };
+    Listener errorListener = check new (brokerUrl, username = username, password = password,
+        redeliveryPolicy = {maximumRedeliveries: 0});
+    check errorListener.attach(svc);
+    check errorListener.'start();
+
+    MessageProducer producer = check new (brokerUrl, username = username, password = password);
+    check producer->send("not text".toBytes(), {queueName});
+    boolean failed = waitUntil(isolated function () returns boolean {
+        lock {
+            return returnedOnErrorCount > 0;
+        }
+    });
+    check producer->send("text", {queueName});
+    boolean received = waitUntil(isolated function () returns boolean {
+        lock {
+            return afterReturnedOnErrorCount > 0;
+        }
+    });
+    check producer->close();
+    check errorListener.gracefulStop();
+
+    test:assertTrue(failed, "the binding failure should reach onError");
+    test:assertTrue(received, "the service should still get messages after its onError returned an error");
+}

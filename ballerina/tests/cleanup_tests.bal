@@ -344,3 +344,19 @@ function testItAcknowledgeAfterDetachAndStopFromOnMessageSucceeds() returns erro
     runtime:sleep(2);
     test:assertEquals(check receiveTexts(queueName), [], "the acknowledged message shouldn't come back");
 }
+
+@test:Config {
+    groups: ["integration"]
+}
+function testItListenerStartAfterStopReturnsError() returns error? {
+    Listener stoppedListener = check new (brokerUrl, username = username, password = password);
+    check stoppedListener.'start();
+    check stoppedListener.gracefulStop();
+
+    Error? result = stoppedListener.'start();
+    test:assertTrue(result is Error, "a stopped listener has closed its connection, so it can't start again");
+    if result is Error {
+        test:assertTrue(result.message().startsWith("Error occurred while starting the Ballerina ActiveMQ listener"),
+                result.message());
+    }
+}

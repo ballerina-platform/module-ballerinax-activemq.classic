@@ -62,3 +62,34 @@ isolated function testInitRejectsInvalidBackOffMultiplier() returns error? {
         test:assertEquals(result.message(), "backOffMultiplier must be greater than 0");
     }
 }
+
+@test:Config {
+    groups: ["validations"]
+}
+isolated function testInitRejectsEveryNegativePrefetchSize() {
+    [PrefetchPolicy, string][] cases = [
+        [{topicPrefetchSize: -1}, "topicPrefetchSize cannot be negative"],
+        [{durableTopicPrefetchSize: -1}, "durableTopicPrefetchSize cannot be negative"],
+        [{optimizeDurableTopicPrefetchSize: -1}, "optimizeDurableTopicPrefetchSize cannot be negative"]
+    ];
+    foreach [PrefetchPolicy, string] [prefetchPolicy, expected] in cases {
+        MessageProducer|Error result = new (BROKER_URL, prefetchPolicy = prefetchPolicy);
+        test:assertEquals(result is Error ? result.message() : "accepted", expected);
+    }
+}
+
+@test:Config {
+    groups: ["validations"]
+}
+isolated function testInitRejectsInvalidRedeliveryLimitsAndDelays() {
+    [RedeliveryPolicy, string][] cases = [
+        [{maximumRedeliveries: -2}, "maximumRedeliveries must be -1 (infinite) or greater"],
+        [{maximumRedeliveryDelay: -2}, "maximumRedeliveryDelay must be -1 (no maximum) or greater"],
+        [{initialRedeliveryDelay: -1}, "initialRedeliveryDelay cannot be negative"],
+        [{redeliveryDelay: -1}, "redeliveryDelay cannot be negative"]
+    ];
+    foreach [RedeliveryPolicy, string] [redeliveryPolicy, expected] in cases {
+        MessageProducer|Error result = new (BROKER_URL, redeliveryPolicy = redeliveryPolicy);
+        test:assertEquals(result is Error ? result.message() : "accepted", expected);
+    }
+}

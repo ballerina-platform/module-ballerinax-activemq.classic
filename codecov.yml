@@ -1,3 +1,12 @@
 ignore:
   # Test code, not connector code: the test-only native jar packs every test class, so they'd count as uncovered.
   - "native/src/test/**"
+
+coverage:
+  precision: 2
+  round: down
+  range: "60...80"
+  status:
+    project:
+      default:
+        target: 80
