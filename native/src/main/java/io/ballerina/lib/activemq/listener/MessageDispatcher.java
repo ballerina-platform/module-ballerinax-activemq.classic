@@ -25,6 +25,7 @@ import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil;
 import io.ballerina.lib.activemq.observability.ActiveMQSettlementUtil.SettledMessage;
 import io.ballerina.lib.activemq.observability.EventSource;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
+import io.ballerina.lib.activemq.util.DataBindingLog;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
 import io.ballerina.runtime.api.Runtime;
@@ -48,6 +49,9 @@ import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
+import org.apache.activemq.ActiveMQMessageConsumer;
+import org.apache.activemq.RedeliveryPolicy;
+import org.apache.activemq.command.ActiveMQMessage;
 
 import java.io.PrintStream;
 import java.util.HashMap;
@@ -160,7 +164,11 @@ public class MessageDispatcher {
         } catch (BError bError) {
             failure = bError;
             panic = bError;
-        } catch (JMSException | ActiveMQDatabindingException e) {
+        } catch (ActiveMQDatabindingException e) {
+            DataBindingLog.print(message, hasRedeliveriesLeft(message) ? "is handed back for redelivery"
+                    : "has no redeliveries left, so the broker's dead-letter policy applies to it", e);
+            failure = e;
+        } catch (JMSException e) {
             failure = e;
         }
         List<SettledMessage> settled = handBack(message, failure);
@@ -171,6 +179,12 @@ public class MessageDispatcher {
             onError(failure, observedProperties(ON_ERROR_METHOD, message, settled));
         }
         throw new ActiveMQMessageProcessingException(failure);
+    }
+
+    private boolean hasRedeliveriesLeft(Message message) {
+        int limit = ((ActiveMQMessageConsumer) consumer).getRedeliveryPolicy().getMaximumRedeliveries();
+        return limit == RedeliveryPolicy.NO_MAXIMUM_REDELIVERIES
+                || ((ActiveMQMessage) message).getRedeliveryCounter() < limit;
     }
 
     /**

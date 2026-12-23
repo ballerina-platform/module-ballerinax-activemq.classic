@@ -331,6 +331,61 @@ function testItAckSessionTransactedBindingFailureIsDeadLettered() returns error?
         "a message that failed data binding should be moved to ActiveMQ.DLQ, not committed");
 }
 
+// Sends one message that a service's onMessage parameter can't hold, to a service that allows two redeliveries.
+function assertBindingFailureIsDeadLettered(Service svc, string queueName, string testTag) returns error? {
+    [int, int, boolean] [deliveries, onErrors, deadLettered] = check deliverToFailingService(svc, queueName, testTag,
+        0, 3);
+    test:assertEquals(deliveries, 0, "a message that can't be bound should not reach onMessage");
+    test:assertEquals(onErrors, 3, "the binding failure should reach onError 1 + maximumRedeliveries times");
+    test:assertTrue(deadLettered, "a message that can't be bound should be moved to ActiveMQ.DLQ");
+}
+
+isolated function countBindingFailureReported(string testTag, Error err) {
+    if err.message().startsWith("Data binding failed") {
+        countFailedHandlerDelivery(testTag + ":onError");
+    }
+}
+
+@test:Config {
+    groups: ["integration", "ack"]
+}
+function testItAckAutoBindingFailureIsDeadLettered() returns error? {
+    Service svc = @ServiceConfig {
+        queueName: "it.ack.auto.bindfail.queue",
+        sessionAckMode: AUTO_ACKNOWLEDGE,
+        redeliveryPolicy: {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
+    } service object {
+        remote function onMessage(record {|*Message; int payload;|} message) returns error? {
+            countFailedHandlerDelivery("it-ack-auto-bindfail");
+        }
+
+        remote function onError(Error err) returns error? {
+            countBindingFailureReported("it-ack-auto-bindfail", err);
+        }
+    };
+    check assertBindingFailureIsDeadLettered(svc, "it.ack.auto.bindfail.queue", "it-ack-auto-bindfail");
+}
+
+@test:Config {
+    groups: ["integration", "ack"]
+}
+function testItAckDupsOkBindingFailureIsDeadLettered() returns error? {
+    Service svc = @ServiceConfig {
+        queueName: "it.ack.dups.bindfail.queue",
+        sessionAckMode: DUPS_OK_ACKNOWLEDGE,
+        redeliveryPolicy: {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
+    } service object {
+        remote function onMessage(record {|*Message; int payload;|} message) returns error? {
+            countFailedHandlerDelivery("it-ack-dups-bindfail");
+        }
+
+        remote function onError(Error err) returns error? {
+            countBindingFailureReported("it-ack-dups-bindfail", err);
+        }
+    };
+    check assertBindingFailureIsDeadLettered(svc, "it.ack.dups.bindfail.queue", "it-ack-dups-bindfail");
+}
+
 isolated int itAckPoisonErrorCount = 0;
 isolated int itAckPoisonGoodCount = 0;
 
@@ -672,6 +727,183 @@ function testItAckClientAcknowledgeReturnedErrorIsDeadLettered() returns error? 
     }
     test:assertTrue(deadLettered,
         "a message whose handler returned an error should be moved to ActiveMQ.DLQ, not removed by a later acknowledge");
+}
+
+type ItAckTextMessage record {|
+    *Message;
+    string payload;
+|};
+
+function newRecoverConsumer(string queueName) returns MessageConsumer|Error {
+    return new (brokerUrl, username = username, password = password, ackMode = CLIENT_ACKNOWLEDGE,
+        destination = {queueName},
+        redeliveryPolicy = {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200}
+    );
+}
+
+@test:Config {
+    groups: ["integration", "ack"]
+}
+function testItAckConsumerRecoverRetriesThenDeadLetters() returns error? {
+    string queueName = "it.ack.consumer.recover.queue";
+    string testTag = "it-ack-consumer-recover";
+    check drainQueue(queueName);
+    check drainDeadLetters(testTag);
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    check prod->send("always fails", {queueName}, properties = {"testTag": testTag});
+    check prod->send("succeeds", {queueName});
+    check prod->close();
+
+    MessageConsumer consumer = check newRecoverConsumer(queueName);
+    [string, boolean?][] received = [];
+    foreach int i in 0 ..< 4 {
+        ItAckTextMessage? message = check consumer->receive(5000);
+        if message is () {
+            break;
+        }
+        received.push([message.payload, message.redelivered]);
+        if message.payload == "always fails" {
+            check consumer->recover();
+        } else {
+            check consumer->acknowledge(message);
+        }
+    }
+    boolean deadLettered = check isDeadLettered(testTag, 10000);
+    check consumer->close();
+
+    test:assertEquals(received,
+        [["always fails", false], ["always fails", true], ["always fails", true], ["succeeds", false]],
+        "the failed message should be received 1 + maximumRedeliveries times, before the next one");
+    test:assertTrue(deadLettered, "the failed message should be moved to ActiveMQ.DLQ once its redeliveries run out");
+    test:assertFalse(check hasMessage(queueName), "no message should be left in the queue");
+}
+
+type ItAckIntMessage record {|
+    *Message;
+    int payload;
+|};
+
+// receive leaves a message it can't bind unsettled. Handing it back retries it under the redelivery policy, and it is
+// dead-lettered once its redeliveries run out.
+@test:Config {
+    groups: ["integration", "ack"],
+    dataProvider: itAckExplicitModes
+}
+function testItAckConsumerBindingFailureRetriesThenDeadLetters(AcknowledgementMode ackMode) returns error? {
+    string queueName = "it.ack.consumer.binding." + ackMode;
+    string testTag = "it-ack-consumer-binding-" + ackMode;
+    check drainQueue(queueName);
+    check drainDeadLetters(testTag);
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    check prod->send("not an int", {queueName}, properties = {"testTag": testTag});
+    check prod->send(1, {queueName});
+    check prod->close();
+
+    MessageConsumer consumer = check new (brokerUrl, username = username, password = password, ackMode = ackMode,
+        destination = {queueName},
+        redeliveryPolicy = {maximumRedeliveries: 2, initialRedeliveryDelay: 200, redeliveryDelay: 200});
+    string[] received = [];
+    foreach int i in 0 ..< 4 {
+        ItAckIntMessage|Error? message = consumer->receive(5000);
+        if message is Error {
+            received.push("error");
+            check handBack(consumer, ackMode);
+        } else if message is ItAckIntMessage {
+            received.push(message.payload.toString());
+            if ackMode == CLIENT_ACKNOWLEDGE {
+                check consumer->acknowledge(message);
+            } else {
+                check consumer->'commit();
+            }
+        }
+    }
+    boolean deadLettered = check isDeadLettered(testTag, 10000);
+    check consumer->close();
+
+    test:assertEquals(received, ["error", "error", "error", "1"],
+        "the message that can't be bound should be received 1 + maximumRedeliveries times, before the next one");
+    test:assertTrue(deadLettered, "the message that can't be bound should be moved to ActiveMQ.DLQ");
+    test:assertFalse(check hasMessage(queueName), "no message should be left in the queue");
+}
+
+function itAckExplicitModes() returns AcknowledgementMode[][] => [[CLIENT_ACKNOWLEDGE], [SESSION_TRANSACTED]];
+
+function handBack(MessageConsumer consumer, AcknowledgementMode ackMode) returns Error? {
+    if ackMode == CLIENT_ACKNOWLEDGE {
+        return consumer->recover();
+    }
+    return consumer->'rollback();
+}
+
+@test:Config {
+    groups: ["integration", "ack"]
+}
+function testItAckConsumerRecoverCoversOnlyUnacknowledgedMessages() returns error? {
+    string queueName = "it.ack.consumer.recover.scope.queue";
+    check drainQueue(queueName);
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    foreach string payload in ["1", "2", "3"] {
+        check prod->send(payload, {queueName});
+    }
+    check prod->close();
+
+    MessageConsumer consumer = check newRecoverConsumer(queueName);
+    ItAckTextMessage? first = check consumer->receive(5000);
+    if first is () {
+        test:assertFail("the first message should be received");
+    }
+    check consumer->acknowledge(first);
+    // Nothing is unacknowledged, so this has nothing to hand back.
+    check consumer->recover();
+    ItAckTextMessage? second = check consumer->receive(5000);
+    ItAckTextMessage? third = check consumer->receive(5000);
+    check consumer->recover();
+    ItAckTextMessage? secondAgain = check consumer->receive(5000);
+    ItAckTextMessage? thirdAgain = check consumer->receive(5000);
+    if thirdAgain is ItAckTextMessage {
+        check consumer->acknowledge(thirdAgain);
+    }
+    check consumer->close();
+
+    test:assertEquals([first.payload, second?.payload, third?.payload], ["1", "2", "3"]);
+    test:assertEquals([secondAgain?.payload, thirdAgain?.payload], ["2", "3"],
+        "both unacknowledged messages should be redelivered in order, and the acknowledged one shouldn't");
+    test:assertEquals([secondAgain?.redelivered, thirdAgain?.redelivered], [true, true]);
+    test:assertFalse(check hasMessage(queueName), "no message should be left in the queue");
+}
+
+@test:Config {
+    groups: ["integration", "ack"]
+}
+function testItAckConsumerRecoverRequiresClientAcknowledge() returns error? {
+    AcknowledgementMode[] otherModes = [AUTO_ACKNOWLEDGE, DUPS_OK_ACKNOWLEDGE, SESSION_TRANSACTED];
+    foreach AcknowledgementMode ackMode in otherModes {
+        MessageConsumer consumer = check new (brokerUrl, username = username, password = password,
+            ackMode = ackMode, destination = {queueName: "it.ack.consumer.recover.mode.queue"});
+        Error? recovered = consumer->recover();
+        check consumer->close();
+        test:assertTrue(recovered is Error, string `recover should fail in ${ackMode} mode`);
+        if recovered is Error {
+            test:assertEquals(recovered.message(), "Failed to recover session: 'recover' is only valid when the "
+                    + "consumer is configured with ackMode: CLIENT_ACKNOWLEDGE");
+        }
+    }
+
+    MessageConsumer closedConsumer = check newRecoverConsumer("it.ack.consumer.recover.mode.queue");
+    check closedConsumer->close();
+    Error? recovered = closedConsumer->recover();
+    test:assertTrue(recovered is Error, "recover should fail on a closed consumer");
+    if recovered is Error {
+        test:assertEquals(recovered.message(), "ActiveMQ consumer is already closed");
+    }
+}
+
+isolated function hasMessage(string queueName) returns boolean|error {
+    MessageConsumer consumer = check new (brokerUrl, username = username, password = password,
+        destination = {queueName});
+    Message? message = check consumer->receive(1000);
+    check consumer->close();
+    return message is Message;
 }
 
 // Takes the poison test's dead-lettered message, waiting up to timeoutMs. The connector can't read the

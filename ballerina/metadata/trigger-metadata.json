@@ -46,7 +46,7 @@
               {
                 "id": "$service.onMessage.caller",
                 "name": "caller",
-                "doc": "Caller used to settle the message. acknowledge applies in CLIENT_ACKNOWLEDGE mode, where it also confirms every earlier message delivered by the session, and in SESSION_TRANSACTED mode inside a transaction block, where it joins the session to the block so that nothing is settled until the block commits. commit and rollback apply in SESSION_TRANSACTED mode outside a transaction block; after rollback the message is redelivered, and once the redelivery policy is exhausted the broker's dead-letter policy applies. By default, a persistent message goes to ActiveMQ.DLQ, and a non-persistent message or a non-durable topic subscription's message is discarded.",
+                "doc": "Caller used to settle the message. acknowledge applies in CLIENT_ACKNOWLEDGE mode, where it confirms every message delivered by the session so far, and in SESSION_TRANSACTED mode inside a transaction block, where it joins the session to the block so that nothing is settled until the block commits. commit and rollback apply in SESSION_TRANSACTED mode outside a transaction block; after rollback the message is redelivered, and once the redelivery policy is exhausted the broker's dead-letter policy applies. By default, a persistent message goes to ActiveMQ.DLQ, and a non-persistent message or a non-durable topic subscription's message is discarded.",
                 "type": { "name": "Caller" },
                 "presence": "optional"
               }

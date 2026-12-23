@@ -24,11 +24,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the standard event-integration tags to producer, consumer, `Caller` and handler spans, and trace the
   commit and rollback of `transaction` blocks.
 - Link receive spans to the spans that sent their messages, and settlement spans to the spans that received
-  them. An `acknowledge`, `commit`, `rollback` or transaction span that settles several messages carries
+  them. An `acknowledge`, `commit`, `rollback`, `recover` or transaction span that settles several messages carries
   `event.batch_size`.
+- Added `MessageConsumer.recover()` for `CLIENT_ACKNOWLEDGE` mode. It has the messages the consumer hasn't
+  acknowledged redelivered under the redelivery policy, and dead-lettered once their redeliveries run out.
+  Before, a pull consumer in this mode had no way to retry a message without closing, and a message that
+  always failed was never dead-lettered.
 
 ### Changed
 - Move to Ballerina Swan Lake Update 14 (2201.14.2) and Java 25.
+- Each data binding failure is now printed to standard error, for a `Listener` and a `MessageConsumer`, with the message
+  ID, the destination, the reason, and what happens to the message.
+- Documented an ActiveMQ limitation: in `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes, the ActiveMQ client
+  acknowledges a message before `receive` returns it, so a message is lost if its payload can't be converted or
+  processing it fails. Use `SESSION_TRANSACTED` or `CLIENT_ACKNOWLEDGE` mode when messages must not be lost.
+- Corrected the documentation of `acknowledge`: it acknowledges every message received so far, not only the given
+  message and earlier ones.
 - Moved the test-only `TestProducer` native helper out of the released `activemq.classic-native` jar into a
   separate `testOnly`-scoped jar, so test utilities no longer ship in the production artifact.
 

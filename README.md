@@ -122,6 +122,25 @@ shape for a `MapMessage`. Omit the explicit type (`classic:Message? msg = check 
 to get the default representation instead: `byte[]` for a `TextMessage` or `BytesMessage`, and
 `map<classic:Property>` for a `MapMessage`.
 
+> **Note (ActiveMQ limitation):** In `AUTO_ACKNOWLEDGE` mode, the default, and in `DUPS_OK_ACKNOWLEDGE` mode,
+> the ActiveMQ client acknowledges a message before `receive` returns it. If the payload can't be converted, or
+> your code fails while processing the message, **the message is lost**: it isn't redelivered or sent to
+> `ActiveMQ.DLQ`, and `redeliveryPolicy` has no effect. A `Listener` service doesn't have this limitation.
+>
+> To avoid losing messages, use one of these modes:
+>
+> - `ackMode = classic:SESSION_TRANSACTED`: call `'commit()` once the message is processed, and `'rollback()`
+>   after any error, including one from `receive`.
+> - `ackMode = classic:CLIENT_ACKNOWLEDGE`: call `acknowledge()` once the message is processed, and `recover()`
+>   after any error, including one from `receive`.
+>
+> `'rollback()` and `recover()` have every message you haven't settled redelivered, and dead-lettered once the
+> redeliveries of the one received last run out. Call them before the next `'commit()` or `acknowledge()`, which
+> settle every message received so far, including one that failed.
+>
+> A message whose payload can't be converted is handled in the same way: it's retried until its redeliveries run
+> out, although it fails each time. ActiveMQ has no way to reject a single received message.
+
 To exchange JSON, send `value.toJsonString()` and receive it as a `string`. A `json` object sent
 directly becomes a `MapMessage`, which drops nested values and can't be received as `json`.
 
@@ -292,10 +311,11 @@ The same `messageSelector` field is available in `@ServiceConfig` for listener s
 
 `PrefetchPolicy` controls how many messages the broker pushes to the client ahead of demand
 (higher values trade memory for throughput); `RedeliveryPolicy` controls retry behavior for a
-message that's rolled back or left unacknowledged:
+message that's handed back with `'rollback()` or `recover()`, or after a `Listener` service fails to process it:
 
 ```ballerina
 classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
+    ackMode = classic:SESSION_TRANSACTED,
     destination = {queueName: "orders.queue"},
     prefetchPolicy = {queuePrefetchSize: 100},
     redeliveryPolicy = {maximumRedeliveries: 3, initialRedeliveryDelay: 2000}
@@ -304,7 +324,9 @@ classic:MessageConsumer consumer = check new ("tcp://localhost:61616",
 
 Here, the broker prefetches up to 100 messages for this consumer, and a message that's rolled
 back is redelivered up to 3 times, waiting 2 seconds before the first retry. Both configurations
-are also accepted by `MessageProducer` and `Listener`.
+are also accepted by `MessageProducer` and `Listener`. A `MessageConsumer` in `AUTO_ACKNOWLEDGE` or
+`DUPS_OK_ACKNOWLEDGE` mode never redelivers a message, so `redeliveryPolicy` has no effect there (see
+[section 4](#4-receive-a-message-from-a-queue)).
 
 ### 11. Observability
 
@@ -338,7 +360,7 @@ metricsReporter = "prometheus"
   `Transaction:rollback` span, with `event.stage` `published` for a session that only sends and
   `settled` for one that receives.
 - A `receive` span, and a producer's `Transaction:commit` span, link to the `send` spans of their
-  messages. An `acknowledge`, `commit` or `rollback` links to the span that received each message
+  messages. An `acknowledge`, `commit`, `rollback` or `recover` links to the span that received each message
   it settles, which links on to the `send`. Its span has the settlement's `event.outcome`, and
   `event.batch_size` when it settles several messages; `event_total` counts each message's outcome.
 

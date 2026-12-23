@@ -254,17 +254,24 @@ public enum AcknowledgementMode {
     # Indicates that the session automatically acknowledges a client's receipt of a message
     # either when the session has successfully returned from a call to `receive` or when the
     # message listener the session has called to process the message successfully returns.
+    # ActiveMQ limitation: with `receive`, the ActiveMQ client acknowledges the message before the
+    # connector or the application gets it. A message is lost if its payload can't be converted to the
+    # requested type, or if the application fails while processing it: it is neither redelivered nor
+    # dead-lettered. Use `SESSION_TRANSACTED` or `CLIENT_ACKNOWLEDGE` with `receive` when messages must
+    # not be lost.
     AUTO_ACKNOWLEDGE,
     # Indicates that the client acknowledges a consumed message by calling the MessageConsumer's
     # or Caller's `acknowledge` method. Acknowledging a consumed message acknowledges all
-    # messages that the session has consumed.
+    # messages that the session has consumed. To have unacknowledged messages redelivered, call the
+    # MessageConsumer's `recover` method, or return an error from `onMessage`.
     CLIENT_ACKNOWLEDGE,
     # Indicates that the session lazily acknowledges the delivery of messages. This is likely to
     # result in the delivery of some duplicate messages if the JMS provider fails, so it should
     # only be used by consumers that can tolerate duplicate messages. Use of this mode can reduce
     # session overhead by minimizing the work the session does to prevent duplicates. A `Listener`
     # service on a topic acknowledges each message as in `AUTO_ACKNOWLEDGE` instead, because ActiveMQ
-    # can't redeliver a lazily acknowledged topic message that `onMessage` fails on.
+    # can't redeliver a lazily acknowledged topic message that `onMessage` fails on. ActiveMQ
+    # limitation: with `receive`, a message can be lost as in `AUTO_ACKNOWLEDGE`.
     DUPS_OK_ACKNOWLEDGE
 }
 
