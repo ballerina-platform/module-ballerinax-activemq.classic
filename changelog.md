@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never receiving messages.
 - Fixed `detach` on a `Listener` the service isn't attached to stopping the service's receiver on its own
   listener. It now returns an error.
+- Fixed `detach` of a service attached to several `Listener`s stopping its receiver on another one, and then the
+  service being impossible to detach from the rest.
 - Fixed `receive` failing for a message type given through a type alias, or a read-only type whose record isn't
   its first member.
 - Fixed a `map` payload narrower than `map<classic:Property>`, such as `map<string>`, and a constrained `xml`

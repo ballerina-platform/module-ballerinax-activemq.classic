@@ -148,6 +148,51 @@ function testItDetachFromAnotherListenerReturnsError() returns error? {
     test:assertTrue(result.message().includes("isn't attached to this listener"), result.message());
 }
 
+isolated int itSharedServiceCount = 0;
+
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
+function testItDetachFromOneListenerKeepsTheOther() returns error? {
+    check drainQueue("it.cleanup.shared.service.queue");
+    lock { itSharedServiceCount = 0; }
+    Listener firstListener = check new (brokerUrl, username = username, password = password);
+    Listener secondListener = check new (brokerUrl, username = username, password = password);
+    Service sharedSvc = @ServiceConfig {
+        queueName: "it.cleanup.shared.service.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            if message.payload == "after detach".toBytes() {
+                lock { itSharedServiceCount += 1; }
+            }
+        }
+    };
+    check firstListener.attach(sharedSvc, "it-shared-svc");
+    check secondListener.attach(sharedSvc, "it-shared-svc");
+    check firstListener.'start();
+    check secondListener.'start();
+
+    check firstListener.detach(sharedSvc);
+    check firstListener.gracefulStop();
+
+    // Only the second listener is left to receive it.
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    check prod->send("after detach".toBytes(), {queueName: "it.cleanup.shared.service.queue"});
+    check prod->close();
+    int received = 0;
+    foreach int i in 0 ..< 50 {
+        lock { received = itSharedServiceCount; }
+        if received > 0 {
+            break;
+        }
+        runtime:sleep(0.1);
+    }
+    error? secondDetach = secondListener.detach(sharedSvc);
+    check secondListener.gracefulStop();
+    test:assertEquals(received, 1, "the second listener should still deliver to the service");
+    test:assertEquals(secondDetach, (), "the service should still be attached to the second listener");
+}
+
 @test:Config {
     groups: ["integration", "cleanup"]
 }
