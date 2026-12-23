@@ -106,7 +106,7 @@ public type ConnectionConfiguration record {
 | `clientID` | JMS client ID. If it is not set here, in `properties`, or through a `jms.clientID` option in the broker URL, a random UUID is used. |
 | `secureSocket` | TLS configuration. See [Secure Communication](#23-secure-communication). |
 | `optimizeAcknowledgements` | Optimizes acknowledgement processing at the cost of possible duplicates. |
-| `setAlwaysSessionAsync` | Uses asynchronous dispatch for all sessions. |
+| `setAlwaysSessionAsync` | Uses asynchronous dispatch for all sessions. A `Listener` always uses it. |
 | `prefetchPolicy` | See [Prefetch Policy](#24-prefetch-policy). |
 | `redeliveryPolicy` | See [Redelivery Policy](#25-redelivery-policy). |
 | `properties` | Additional ActiveMQ connection factory properties. |

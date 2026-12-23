@@ -389,3 +389,54 @@ function testItAcknowledgeAfterDetachAndStopFromOnMessageSucceeds() returns erro
     runtime:sleep(2);
     test:assertEquals(check receiveTexts(queueName), [], "the acknowledged message shouldn't come back");
 }
+
+isolated int itAttachedInHandlerCount = 0;
+
+// With setAlwaysSessionAsync off, ActiveMQ would run onMessage on the thread that reads the broker's replies, and the
+// attach would wait for its reply forever.
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
+function testItAttachInOnMessageWithoutSessionAsync() returns error? {
+    check drainQueue("it.cleanup.attach.outer.queue");
+    check drainQueue("it.cleanup.attach.inner.queue");
+    lock { itAttachedInHandlerCount = 0; }
+    Listener attachListener = check new (brokerUrl, username = username, password = password,
+        setAlwaysSessionAsync = false);
+    Service innerSvc = @ServiceConfig {
+        queueName: "it.cleanup.attach.inner.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            if message.payload == "inner".toBytes() {
+                lock { itAttachedInHandlerCount += 1; }
+            }
+        }
+    };
+    Service outerSvc = @ServiceConfig {
+        queueName: "it.cleanup.attach.outer.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            if message.payload == "outer".toBytes() {
+                check attachListener.attach(innerSvc, "it-attach-inner-svc");
+            }
+        }
+    };
+    check attachListener.attach(outerSvc, "it-attach-outer-svc");
+    check attachListener.'start();
+
+    // Sent once the listener runs: a message waiting before that is delivered on the thread that starts it.
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    check prod->send("outer".toBytes(), {queueName: "it.cleanup.attach.outer.queue"});
+    check prod->send("inner".toBytes(), {queueName: "it.cleanup.attach.inner.queue"});
+    check prod->close();
+    int received = 0;
+    foreach int i in 0 ..< 100 {
+        lock { received = itAttachedInHandlerCount; }
+        if received > 0 {
+            break;
+        }
+        runtime:sleep(0.1);
+    }
+    test:assertEquals(received, 1, "the service attached in onMessage should receive its message");
+    check attachListener.gracefulStop();
+}

@@ -62,7 +62,8 @@ public type Destination Queue|Topic;
 # + secureSocket - SSL/TLS encryption configurations for secure broker communication
 # + optimizeAcknowledgements - When enabled, optimizes acknowledgement processing for better
 #                              performance at the cost of potential duplicate messages
-# + setAlwaysSessionAsync - When enabled, all sessions will use asynchronous message delivery
+# + setAlwaysSessionAsync - When enabled, all sessions will use asynchronous message delivery. A `Listener`
+#                           always uses it
 # + redeliveryPolicy - Configurations that control how failed messages are redelivered
 # + prefetchPolicy - Configurations that control how many messages are prefetched from the broker
 # + properties - Additional broker-specific connection properties as key-value pairs. A dedicated

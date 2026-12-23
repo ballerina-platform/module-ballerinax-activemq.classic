@@ -35,6 +35,7 @@ import jakarta.jms.Session;
 import jakarta.jms.Topic;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.ActiveMQMessageConsumer;
+import org.apache.activemq.ActiveMQSession;
 
 import java.io.PrintStream;
 import java.util.ArrayList;
@@ -131,6 +132,10 @@ public final class Listener {
                 sessionAckMode = Session.AUTO_ACKNOWLEDGE;
             }
             session = connection.createSession(sessionAckMode);
+            // Delivers on the session's own thread, even with setAlwaysSessionAsync off. ActiveMQ waits for that thread
+            // while it registers a message listener. It doesn't wait for the transport thread, which could then queue a
+            // message that nothing delivers, and which can't read the broker's reply to an attach made in onMessage.
+            ((ActiveMQSession) session).setSessionAsyncDispatch(true);
             consumer = getConsumer(session, svcConfig);
 
             MessageDispatcher messageDispatcher = new MessageDispatcher(env.getRuntime(), nativeService, connection,
