@@ -35,6 +35,7 @@ import jakarta.jms.Session;
 import jakarta.jms.Topic;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.ActiveMQMessageConsumer;
+import org.apache.activemq.ActiveMQSession;
 
 import java.io.PrintStream;
 import java.util.ArrayList;
@@ -56,10 +57,8 @@ import static io.ballerina.lib.activemq.util.CommonUtils.getAcknowledgementMode;
  */
 public final class Listener {
     static final String NATIVE_CONNECTION = "native.connection";
-    static final String NATIVE_SERVICE_LIST = "native.service.list";
+    static final String NATIVE_ATTACHMENTS = "native.attachments";
     private static final PrintStream ERR_OUT = System.err;
-    static final String NATIVE_SERVICE = "native.service";
-    static final String NATIVE_RECEIVER = "native.receiver";
     static final String LISTENER_STARTED = "listener.started";
     static final String DURABLE = "DURABLE";
 
@@ -86,7 +85,7 @@ public final class Listener {
             connection.setExceptionListener(new LoggingExceptionListener());
             bListener.addNativeData(NATIVE_CONNECTION, connection);
             // Synchronized: services can be attached, detached and stopped from different strands.
-            bListener.addNativeData(NATIVE_SERVICE_LIST, Collections.synchronizedList(new ArrayList<BObject>()));
+            bListener.addNativeData(NATIVE_ATTACHMENTS, Collections.synchronizedList(new ArrayList<Attachment>()));
         } catch (Exception e) {
             if (connection != null) {
                 try {
@@ -133,22 +132,18 @@ public final class Listener {
                 sessionAckMode = Session.AUTO_ACKNOWLEDGE;
             }
             session = connection.createSession(sessionAckMode);
+            // Delivers on the session's own thread, even with setAlwaysSessionAsync off. ActiveMQ waits for that thread
+            // while it registers a message listener. It doesn't wait for the transport thread, which could then queue a
+            // message that nothing delivers, and which can't read the broker's reply to an attach made in onMessage.
+            ((ActiveMQSession) session).setSessionAsyncDispatch(true);
             consumer = getConsumer(session, svcConfig);
 
             MessageDispatcher messageDispatcher = new MessageDispatcher(env.getRuntime(), nativeService, connection,
                     session, consumer, sessionAckMode == Session.SESSION_TRANSACTED);
             MessageReceiver receiver = new MessageReceiver(session, consumer, messageDispatcher);
             messageDispatcher.setReceiver(receiver);
-            List<BObject> services = getBServices(bListener);
-            // Under the list's lock, so that start() either has this service in its copy or this sees it started.
-            synchronized (services) {
-                boolean started = Boolean.TRUE.equals(bListener.getNativeData(LISTENER_STARTED));
-                completeAttachment(started, receiver, consumer, session, () -> {
-                    bService.addNativeData(NATIVE_SERVICE, nativeService);
-                    bService.addNativeData(NATIVE_RECEIVER, receiver);
-                    services.add(bService);
-                }, () -> cleanupPerformed.set(true));
-            }
+            completeAttachment(bListener, new Attachment(bService, receiver), consumer, session,
+                    () -> cleanupPerformed.set(true));
         } catch (JMSException | RuntimeException e) {
             if (!cleanupPerformed.get()) {
                 closeAttachResources(consumer, session, e);
@@ -159,21 +154,40 @@ public final class Listener {
         return null;
     }
 
-    static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer, Session session,
-                                   Runnable publish) throws JMSException {
-        completeAttachment(started, receiver, consumer, session, publish, () -> {
+    /**
+     * A service attached to a listener, with the receiver that listener created for it. Each listener keeps its own,
+     * since one service can be attached to several listeners.
+     *
+     * @param service   the attached service
+     * @param receiver  the receiver of its messages
+     */
+    record Attachment(BObject service, MessageReceiver receiver) {
+    }
+
+    static void completeAttachment(BObject bListener, Attachment attachment, MessageConsumer consumer,
+                                   Session session) throws JMSException {
+        completeAttachment(bListener, attachment, consumer, session, () -> {
         });
     }
 
-    private static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer,
-                                           Session session, Runnable publish, Runnable cleanupMarker)
-            throws JMSException {
+    private static void completeAttachment(BObject bListener, Attachment attachment, MessageConsumer consumer,
+                                           Session session, Runnable cleanupMarker) throws JMSException {
+        List<Attachment> attachments = getAttachments(bListener);
         try {
-            if (started) {
-                receiver.consume();
+            boolean started;
+            // Under the list's lock, so that start() either has this service in its copy or this sees it started.
+            synchronized (attachments) {
+                attachments.add(attachment);
+                started = Boolean.TRUE.equals(bListener.getNativeData(LISTENER_STARTED));
             }
-            publish.run();
+            // Added first: consuming can deliver a message at once, and its onMessage may detach the service. For
+            // the same reason no lock is held while consuming starts: it waits for a delivery in progress, whose
+            // detach would wait for the lock.
+            if (started) {
+                attachment.receiver().consume();
+            }
         } catch (JMSException | RuntimeException e) {
+            attachments.remove(attachment);
             closeAttachResources(consumer, session, e);
             cleanupMarker.run();
             throw e;
@@ -208,25 +222,21 @@ public final class Listener {
      * @return null on success, BError on failure
      */
     public static Object detach(BObject bListener, BObject bService) {
-        Object receiver = bService.getNativeData(NATIVE_RECEIVER);
+        List<Attachment> attachments = getAttachments(bListener);
+        Attachment attachment;
         try {
-            if (Objects.isNull(receiver)) {
-                return createError(ACTIVEMQ_ERROR, "Could not find the native ActiveMQ message receiver");
-            }
-            // The receiver belongs to the listener the service is attached to, which may be another one.
-            if (!getBServices(bListener).contains(bService)) {
+            attachment = findAttachment(attachments, bService);
+            if (Objects.isNull(attachment)) {
                 return createError(ACTIVEMQ_ERROR, "Failed to detach a service from the listener: the service "
                         + "isn't attached to this listener");
             }
-            ((MessageReceiver) receiver).stop();
+            attachment.receiver().stop();
         } catch (Exception e) {
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
             return createError(ACTIVEMQ_ERROR,
                     String.format("Failed to detach a service from the listener: %s", errorMsg), e);
         }
-        getBServices(bListener).remove(bService);
-        bService.addNativeData(NATIVE_SERVICE, null);
-        bService.addNativeData(NATIVE_RECEIVER, null);
+        attachments.remove(attachment);
         return null;
     }
 
@@ -243,12 +253,12 @@ public final class Listener {
             connection.start();
             ActiveMQConnectionObserver.connectionStarted(connection, ActiveMQObservabilityConstants.TYPE_LISTENER);
             List<MessageReceiver> receivers;
-            List<BObject> services = getBServices(bListener);
-            synchronized (services) {
+            List<Attachment> attachments = getAttachments(bListener);
+            synchronized (attachments) {
                 // Marked started together with the copy, so that an attach either is in the copy or sees the listener
                 // started and consumes by itself.
                 bListener.addNativeData(LISTENER_STARTED, Boolean.TRUE);
-                receivers = receiversOf(services);
+                receivers = receiversOf(attachments);
             }
             for (MessageReceiver receiver : receivers) {
                 receiver.consume();
@@ -297,14 +307,17 @@ public final class Listener {
         List<MessageReceiver> closingLater = new ArrayList<>();
         boolean closesNow = true;
         try {
-            List<BObject> services = getBServices(bListener);
-            List<MessageReceiver> receivers;
-            synchronized (services) {
-                receivers = receiversOf(services);
-            }
-            for (MessageReceiver receiver : receivers) {
-                if (receiver.stop()) {
-                    closingLater.add(receiver);
+            for (MessageReceiver receiver : receiversOf(getAttachments(bListener))) {
+                try {
+                    if (receiver.stop()) {
+                        closingLater.add(receiver);
+                    }
+                } catch (JMSException e) {
+                    // A close that failed was reported to onError, and closing the connection below closes what it
+                    // left open. One that is still running keeps the connection open for the message in progress.
+                    if (!receiver.isCloseCompleted()) {
+                        throw e;
+                    }
                 }
             }
             // A service that detached itself earlier in this delivery is no longer in the list, but its close still
@@ -333,12 +346,13 @@ public final class Listener {
         return null;
     }
 
-    // Stops and closes the connection once the receivers have closed. Nothing waits for it, so a failure is printed.
+    // Stops and closes the connection once the receivers have closed, however long their handlers take: giving up would
+    // leave the connection open for good. Nothing waits for it, so a failure is printed.
     private static void closeAfter(List<MessageReceiver> receivers, Connection connection, String action) {
         Thread stopping = new Thread(() -> {
             try {
                 for (MessageReceiver receiver : receivers) {
-                    receiver.awaitClosed();
+                    receiver.awaitDeferredClose();
                 }
                 connection.stop();
                 connection.close();
@@ -392,17 +406,23 @@ public final class Listener {
         return consumer;
     }
 
-    // The receivers of the attached services, read while the caller holds the list's lock. The receivers are copied,
-    // not the services: a service detached and attached to another listener after this gets a new receiver, which
-    // this listener must not start or stop.
-    private static List<MessageReceiver> receiversOf(List<BObject> services) {
-        List<MessageReceiver> receivers = new ArrayList<>();
-        for (BObject service : services) {
-            if (service.getNativeData(NATIVE_RECEIVER) instanceof MessageReceiver receiver) {
-                receivers.add(receiver);
+    // The latest attachment of the service to the listener, or null if there is none.
+    private static Attachment findAttachment(List<Attachment> attachments, BObject bService) {
+        synchronized (attachments) {
+            for (int i = attachments.size() - 1; i >= 0; i--) {
+                if (attachments.get(i).service() == bService) {
+                    return attachments.get(i);
+                }
             }
         }
-        return receivers;
+        return null;
+    }
+
+    // Copied, so that no lock is held while the receivers are started or stopped.
+    private static List<MessageReceiver> receiversOf(List<Attachment> attachments) {
+        synchronized (attachments) {
+            return attachments.stream().map(Attachment::receiver).toList();
+        }
     }
 
     /**
@@ -449,16 +469,16 @@ public final class Listener {
      * Retrieves the list of attached Ballerina services from the listener's native data.
      *
      * @param bListener  the Ballerina listener object
-     * @return list of attached Ballerina service objects
-     * @throws IllegalStateException if the native data is not a List<BObject>
+     * @return the services attached to the listener, with their receivers
+     * @throws IllegalStateException if the native data is not a List<Attachment>
      */
     @SuppressWarnings("unchecked")
-    private static List<BObject> getBServices(BObject bListener) {
-        Object nativeData = bListener.getNativeData(NATIVE_SERVICE_LIST);
+    private static List<Attachment> getAttachments(BObject bListener) {
+        Object nativeData = bListener.getNativeData(NATIVE_ATTACHMENTS);
         if (nativeData instanceof List<?>) {
-            return (List<BObject>) nativeData;
+            return (List<Attachment>) nativeData;
         } else {
-            throw new IllegalStateException("Expected List<BObject> but got: " +
+            throw new IllegalStateException("Expected List<Attachment> but got: " +
                     (nativeData != null ? nativeData.getClass() : "null"));
         }
     }

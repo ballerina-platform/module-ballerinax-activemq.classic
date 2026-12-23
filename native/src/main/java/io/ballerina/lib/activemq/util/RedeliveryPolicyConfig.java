@@ -30,28 +30,30 @@ import static io.ballerina.lib.activemq.util.ActiveMQConstants.PRE_DISPATCH_CHEC
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.REDELIVERY_DELAY;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.USE_COLLISION_AVOIDANCE;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.USE_EXPONENTIAL_BACK_OFF;
+import static io.ballerina.lib.activemq.util.ConnectionFactoryUtils.inRange;
+import static io.ballerina.lib.activemq.util.ConnectionFactoryUtils.intValue;
 
 public record RedeliveryPolicyConfig(
         short collisionAvoidancePercent,
         int maximumRedeliveries,
-        int maximumRedeliveryDelay,
-        int initialRedeliveryDelay,
+        long maximumRedeliveryDelay,
+        long initialRedeliveryDelay,
         boolean useCollisionAvoidance,
         boolean useExponentialBackOff,
         double backOffMultiplier,
-        int redeliveryDelay,
+        long redeliveryDelay,
         boolean preDispatchCheck
 ) {
     public RedeliveryPolicyConfig(BMap<BString, Object> redeliveryPolicyMap) {
         this(
-                redeliveryPolicyMap.getIntValue(COLLISION_AVOIDANCE_PERCENT).shortValue(),
-                redeliveryPolicyMap.getIntValue(MAXIMUM_REDELIVERIES).intValue(),
-                redeliveryPolicyMap.getIntValue(MAXIMUM_REDELIVERY_DELAY).intValue(),
-                redeliveryPolicyMap.getIntValue(INITIAL_REDELIVERY_DELAY).intValue(),
+                (short) inRange(redeliveryPolicyMap, COLLISION_AVOIDANCE_PERCENT, Short.MIN_VALUE, Short.MAX_VALUE),
+                intValue(redeliveryPolicyMap, MAXIMUM_REDELIVERIES),
+                redeliveryPolicyMap.getIntValue(MAXIMUM_REDELIVERY_DELAY),
+                redeliveryPolicyMap.getIntValue(INITIAL_REDELIVERY_DELAY),
                 redeliveryPolicyMap.getBooleanValue(USE_COLLISION_AVOIDANCE),
                 redeliveryPolicyMap.getBooleanValue(USE_EXPONENTIAL_BACK_OFF),
                 redeliveryPolicyMap.getFloatValue(BACK_OFF_MULTIPLIER),
-                redeliveryPolicyMap.getIntValue(REDELIVERY_DELAY).intValue(),
+                redeliveryPolicyMap.getIntValue(REDELIVERY_DELAY),
                 redeliveryPolicyMap.getBooleanValue(PRE_DISPATCH_CHECK)
         );
     }

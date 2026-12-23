@@ -50,6 +50,14 @@ public isolated client class MessageConsumer {
     # Returns `()` if no message arrives within the timeout. Inside a `transaction` block,
     # a consumer with `ackMode: SESSION_TRANSACTED` joins the block.
     #
+    # ActiveMQ limitation: with `ackMode: AUTO_ACKNOWLEDGE`, the default, or `DUPS_OK_ACKNOWLEDGE`, the
+    # ActiveMQ client acknowledges the message before this method returns it. If the payload can't be
+    # converted, or processing fails later, the message is lost.
+    #
+    # With `SESSION_TRANSACTED` or `CLIENT_ACKNOWLEDGE`, call `rollback` or `recover` after any failure,
+    # including an error this method returns. The message is then redelivered, and dead-lettered once its
+    # redeliveries run out.
+    #
     # ```ballerina
     # classic:Message? msg = check consumer->receive(5000);
     # record {|*classic:Message; string payload;|}? typedMsg = check consumer->receive(5000);
@@ -70,7 +78,7 @@ public isolated client class MessageConsumer {
 
     # Receives a message from the configured destination if one is immediately available, without
     # waiting. Returns `()` if no message is currently available. Joins a
-    # `transaction` block like `receive`.
+    # `transaction` block, and acknowledges the message, like `receive`.
     #
     # ```ballerina
     # classic:Message? msg = check consumer->receiveNoWait();
@@ -88,7 +96,8 @@ public isolated client class MessageConsumer {
     } external;
 
     # Acknowledges a received message. With `ackMode: CLIENT_ACKNOWLEDGE`, this acknowledges every
-    # message the consumer has received.
+    # message the consumer has received so far, including one whose processing failed. To have that one
+    # redelivered, call `recover` first.
     #
     # ```ballerina
     # classic:Message? msg = check consumer->receive(5000);
@@ -142,6 +151,23 @@ public isolated client class MessageConsumer {
     #
     # + return - `classic:Error` if the rollback fails or isn't allowed, `()` otherwise
     isolated remote function 'rollback() returns Error? = @java:Method {
+        'class: "io.ballerina.lib.activemq.consumer.Actions"
+    } external;
+
+    # Hands back every message the consumer has received and not acknowledged, so that `receive` returns
+    # them again according to the configured redelivery policy. They share one outcome: once the message
+    # received last has used up its redeliveries, they are all dead-lettered. Call it when processing a
+    # message fails, or when `receive` returns an error, before the next `acknowledge`. Without it, an
+    # unacknowledged message is only redelivered after the consumer closes or loses its connection, and is
+    # never dead-lettered for failing. Only valid when the consumer is configured with
+    # `ackMode: CLIENT_ACKNOWLEDGE`.
+    #
+    # ```ballerina
+    # check consumer->recover();
+    # ```
+    #
+    # + return - `classic:Error` if the recover fails or isn't allowed, `()` otherwise
+    isolated remote function recover() returns Error? = @java:Method {
         'class: "io.ballerina.lib.activemq.consumer.Actions"
     } external;
 

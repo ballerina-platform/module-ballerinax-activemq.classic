@@ -50,10 +50,16 @@ public class MessageReceiver implements MessageListener {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     // Counted down once the consumer and session are closed.
     private final CountDownLatch closedSignal = new CountDownLatch(1);
+    // Why the consumer or session couldn't be closed, if so. Set before closedSignal is counted down.
+    private volatile JMSException closeFailure;
     // Set by a stop called from this receiver's own delivery: the close starts once that delivery returns.
     private volatile boolean closeAfterDelivery = false;
-    // Guards registering and clearing this receiver as the consumer's listener.
+    // Guards registering and clearing this receiver as the consumer's listener. It isn't held while ActiveMQ registers
+    // the listener: that waits for a delivery in progress, and a stop called from that delivery needs the lock.
     private final Object listenerLock = new Object();
+    // Whether ActiveMQ is registering this receiver, and whether a stop left clearing it until that ends.
+    private boolean registering = false;
+    private boolean clearOnceRegistered = false;
 
     private final Session session;
     private final MessageConsumer consumer;
@@ -120,13 +126,51 @@ public class MessageReceiver implements MessageListener {
      * @throws JMSException if registering the listener fails
      */
     public void consume() throws JMSException {
-        // Atomic with the stop's check and clear, so that a stop can't clear the listener between the check and the
-        // registration. A receiver stopped meanwhile, such as by a detach while the listener starts, stays stopped.
+        // A receiver stopped meanwhile, such as by a detach while the listener starts, stays stopped.
         synchronized (listenerLock) {
             if (closed.get()) {
                 return;
             }
+            registering = true;
+        }
+        try {
             this.consumer.setMessageListener(this);
+        } finally {
+            synchronized (listenerLock) {
+                registering = false;
+                if (clearOnceRegistered) {
+                    stopDeliveries();
+                }
+                listenerLock.notifyAll();
+            }
+        }
+    }
+
+    private void stopDeliveries() {
+        try {
+            this.consumer.setMessageListener(null);
+        } catch (IllegalStateException e) {
+            // The consumer is already closed, for example because its connection was closed, so nothing
+            // more can be delivered to the service.
+        } catch (JMSException e) {
+            // Closing the consumer still stops delivery, so this is only reported.
+            ERR_OUT.println("Failed to clear the message listener while stopping: " + e.getMessage());
+        }
+    }
+
+    private void awaitRegistered() {
+        boolean interrupted = false;
+        synchronized (listenerLock) {
+            while (registering) {
+                try {
+                    listenerLock.wait();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -166,8 +210,8 @@ public class MessageReceiver implements MessageListener {
      * message, and this doesn't wait for it.
      *
      * @return true if the close completes after this call returns, because it was called from this receiver's own
-     *         delivery; the connection must then stay open until {@link #awaitClosed()} returns
-     * @throws Exception if an error occurs during shutdown
+     *         delivery; the connection must then stay open until {@link #awaitDeferredClose()} returns
+     * @throws Exception if the close fails or takes longer than the timeout
      */
     public boolean stop() throws Exception {
         boolean fromDelivery = DELIVERING.get() == this;
@@ -176,14 +220,12 @@ public class MessageReceiver implements MessageListener {
                 // Already stopping, perhaps by a detach earlier in this same delivery.
                 return fromDelivery && closedSignal.getCount() > 0;
             }
-            try {
-                this.consumer.setMessageListener(null);
-            } catch (IllegalStateException e) {
-                // The consumer is already closed, for example because its connection was closed, so nothing
-                // more can be delivered to the service.
-            } catch (JMSException e) {
-                // Closing the consumer below still stops delivery, so this is only reported.
-                ERR_OUT.println("Failed to clear the message listener while stopping: " + e.getMessage());
+            // ActiveMQ delivers only once it has set the listener, so a delivery can clear it at once. Any other stop
+            // could clear it just before ActiveMQ sets it.
+            if (registering && !fromDelivery) {
+                clearOnceRegistered = true;
+            } else {
+                stopDeliveries();
             }
         }
         if (fromDelivery) {
@@ -195,22 +237,19 @@ public class MessageReceiver implements MessageListener {
         }
         startClose();
         awaitClosed();
+        if (closeFailure != null) {
+            throw closeFailure;
+        }
         return false;
     }
 
     private void startClose() {
         Thread closing = new Thread(() -> {
             try {
-                this.consumer.close();
-                this.session.close();
-            } catch (JMSException e) {
-                this.messageDispatcher.onError(e);
-            } catch (RuntimeException e) {
-                // A connection closed meanwhile has already closed the consumer and session, and ActiveMQ can fail
-                // on closing them again.
-                if (!isConnectionClosed()) {
-                    this.messageDispatcher.onError(e);
-                }
+                awaitRegistered();
+                // Each on its own, so that a consumer that fails to close doesn't leave the session open.
+                close(this.consumer::close);
+                close(this.session::close);
             } finally {
                 // Stopping hands back what the session hadn't settled, even if a close failed.
                 ActiveMQSettlementUtil.releaseUnsettled(this.session);
@@ -220,13 +259,68 @@ public class MessageReceiver implements MessageListener {
         closing.start();
     }
 
+    private void close(ResourceClose resource) {
+        try {
+            resource.close();
+        } catch (JMSException | RuntimeException e) {
+            // A connection closed meanwhile has already closed the consumer and session, and ActiveMQ can fail on
+            // closing them again.
+            boolean connectionClosed = isConnectionClosed();
+            if (!connectionClosed) {
+                recordCloseFailure(e);
+            }
+            if (!connectionClosed || e instanceof JMSException) {
+                reportCloseFailure(e);
+            }
+        }
+    }
+
+    // Overridden in tests, which have no service to dispatch to.
+    void reportCloseFailure(Exception e) {
+        this.messageDispatcher.onError(e);
+    }
+
+    private void recordCloseFailure(Exception e) {
+        if (closeFailure != null) {
+            closeFailure.addSuppressed(e);
+            return;
+        }
+        JMSException failure = new JMSException("Failed to close the ActiveMQ consumer and session: "
+                + e.getMessage());
+        failure.initCause(e);
+        closeFailure = failure;
+    }
+
+    @FunctionalInterface
+    private interface ResourceClose {
+        void close() throws JMSException;
+    }
+
     /**
-     * Waits, for up to 30 seconds, for the close that {@link #stop()} started, or will start once the delivery that
-     * called it returns.
+     * Whether the close has ended, even if it failed.
+     *
+     * @return false while the close hasn't started or is still running
+     */
+    boolean isCloseCompleted() {
+        return closedSignal.getCount() == 0;
+    }
+
+    /**
+     * Waits, without a limit, for the close that a {@link #stop()} called from this receiver's own delivery left for
+     * later. It starts only once the handler returns, however long that takes.
+     *
+     * @throws InterruptedException if the thread is interrupted while waiting
+     */
+    void awaitDeferredClose() throws InterruptedException {
+        closedSignal.await();
+    }
+
+    /**
+     * Waits, for up to 30 seconds, for the close that {@link #stop()} started.
      *
      * @throws JMSException if the close is still running after that
      */
-    void awaitClosed() throws JMSException {
+    private void awaitClosed() throws JMSException {
         if (!closed.get()) {
             return;
         }

@@ -148,6 +148,51 @@ function testItDetachFromAnotherListenerReturnsError() returns error? {
     test:assertTrue(result.message().includes("isn't attached to this listener"), result.message());
 }
 
+isolated int itSharedServiceCount = 0;
+
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
+function testItDetachFromOneListenerKeepsTheOther() returns error? {
+    check drainQueue("it.cleanup.shared.service.queue");
+    lock { itSharedServiceCount = 0; }
+    Listener firstListener = check new (brokerUrl, username = username, password = password);
+    Listener secondListener = check new (brokerUrl, username = username, password = password);
+    Service sharedSvc = @ServiceConfig {
+        queueName: "it.cleanup.shared.service.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            if message.payload == "after detach".toBytes() {
+                lock { itSharedServiceCount += 1; }
+            }
+        }
+    };
+    check firstListener.attach(sharedSvc, "it-shared-svc");
+    check secondListener.attach(sharedSvc, "it-shared-svc");
+    check firstListener.'start();
+    check secondListener.'start();
+
+    check firstListener.detach(sharedSvc);
+    check firstListener.gracefulStop();
+
+    // Only the second listener is left to receive it.
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    check prod->send("after detach".toBytes(), {queueName: "it.cleanup.shared.service.queue"});
+    check prod->close();
+    int received = 0;
+    foreach int i in 0 ..< 50 {
+        lock { received = itSharedServiceCount; }
+        if received > 0 {
+            break;
+        }
+        runtime:sleep(0.1);
+    }
+    error? secondDetach = secondListener.detach(sharedSvc);
+    check secondListener.gracefulStop();
+    test:assertEquals(received, 1, "the second listener should still deliver to the service");
+    test:assertEquals(secondDetach, (), "the service should still be attached to the second listener");
+}
+
 @test:Config {
     groups: ["integration", "cleanup"]
 }
@@ -343,4 +388,55 @@ function testItAcknowledgeAfterDetachAndStopFromOnMessageSucceeds() returns erro
     // Wait for the background close, then check the acknowledged message isn't redelivered.
     runtime:sleep(2);
     test:assertEquals(check receiveTexts(queueName), [], "the acknowledged message shouldn't come back");
+}
+
+isolated int itAttachedInHandlerCount = 0;
+
+// With setAlwaysSessionAsync off, ActiveMQ would run onMessage on the thread that reads the broker's replies, and the
+// attach would wait for its reply forever.
+@test:Config {
+    groups: ["integration", "cleanup"]
+}
+function testItAttachInOnMessageWithoutSessionAsync() returns error? {
+    check drainQueue("it.cleanup.attach.outer.queue");
+    check drainQueue("it.cleanup.attach.inner.queue");
+    lock { itAttachedInHandlerCount = 0; }
+    Listener attachListener = check new (brokerUrl, username = username, password = password,
+        setAlwaysSessionAsync = false);
+    Service innerSvc = @ServiceConfig {
+        queueName: "it.cleanup.attach.inner.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            if message.payload == "inner".toBytes() {
+                lock { itAttachedInHandlerCount += 1; }
+            }
+        }
+    };
+    Service outerSvc = @ServiceConfig {
+        queueName: "it.cleanup.attach.outer.queue"
+    } service object {
+        remote function onMessage(Message message) returns error? {
+            if message.payload == "outer".toBytes() {
+                check attachListener.attach(innerSvc, "it-attach-inner-svc");
+            }
+        }
+    };
+    check attachListener.attach(outerSvc, "it-attach-outer-svc");
+    check attachListener.'start();
+
+    // Sent once the listener runs: a message waiting before that is delivered on the thread that starts it.
+    MessageProducer prod = check new (brokerUrl, username = username, password = password);
+    check prod->send("outer".toBytes(), {queueName: "it.cleanup.attach.outer.queue"});
+    check prod->send("inner".toBytes(), {queueName: "it.cleanup.attach.inner.queue"});
+    check prod->close();
+    int received = 0;
+    foreach int i in 0 ..< 100 {
+        lock { received = itAttachedInHandlerCount; }
+        if received > 0 {
+            break;
+        }
+        runtime:sleep(0.1);
+    }
+    test:assertEquals(received, 1, "the service attached in onMessage should receive its message");
+    check attachListener.gracefulStop();
 }

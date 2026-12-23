@@ -26,8 +26,8 @@ quickest way to get one locally is with Docker.
 ```bash
 docker run -d \
   --name activemq-local \
-  -p 61616:61616 \
-  -p 8161:8161 \
+  -p 127.0.0.1:61616:61616 \
+  -p 127.0.0.1:8161:8161 \
   -e ACTIVEMQ_ADMIN_LOGIN=admin \
   -e ACTIVEMQ_ADMIN_PASSWORD=admin \
   apache/activemq-classic:6.2.0
@@ -82,6 +82,13 @@ classic:MessageConsumer consumer = check new (brokerUrl,
     destination = {queueName}
 );
 ```
+
+> **Note (ActiveMQ limitation):** In `AUTO_ACKNOWLEDGE` mode, the default, and in `DUPS_OK_ACKNOWLEDGE` mode, the
+> ActiveMQ client acknowledges a message before `receive` returns it. The message is lost if its payload can't be
+> converted or your code fails while processing it. When messages must not be lost, use
+> `ackMode = classic:SESSION_TRANSACTED` with `'commit()` after success and `'rollback()` after an error, or
+> `classic:CLIENT_ACKNOWLEDGE` with `acknowledge()` after success and `recover()` after an error. The
+> message is then redelivered, and sent to the dead-letter queue once its redeliveries run out.
 
 #### Initialize a `classic:Listener`
 

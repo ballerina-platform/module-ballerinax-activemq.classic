@@ -62,3 +62,21 @@ isolated function testInitRejectsInvalidBackOffMultiplier() returns error? {
         test:assertEquals(result.message(), "backOffMultiplier must be greater than 0");
     }
 }
+
+@test:Config {
+    groups: ["validations"]
+}
+isolated function testInitRejectsValuesTooLargeForActiveMQ() returns error? {
+    // ActiveMQ takes these as Java ints: narrowed, 4294967296 would become 0 and 4294967295 would become -1.
+    MessageProducer|Error prefetch = new (BROKER_URL, prefetchPolicy = {queuePrefetchSize: 4294967296});
+    test:assertTrue(prefetch is Error, "a prefetch size above the Java int range should be rejected");
+    if prefetch is Error {
+        test:assertTrue(prefetch.message().includes("queuePrefetchSize is out of range"), prefetch.message());
+    }
+    MessageProducer|Error redeliveries = new (BROKER_URL, redeliveryPolicy = {maximumRedeliveries: 4294967295});
+    test:assertTrue(redeliveries is Error, "a redelivery count above the Java int range should be rejected");
+    if redeliveries is Error {
+        test:assertTrue(redeliveries.message().includes("maximumRedeliveries is out of range"),
+                redeliveries.message());
+    }
+}

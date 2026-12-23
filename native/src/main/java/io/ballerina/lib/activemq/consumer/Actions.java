@@ -26,6 +26,7 @@ import io.ballerina.lib.activemq.observability.ActiveMQTracingUtil;
 import io.ballerina.lib.activemq.observability.EventSource;
 import io.ballerina.lib.activemq.util.ActiveMQDatabindingException;
 import io.ballerina.lib.activemq.util.ConnectionFactoryUtils;
+import io.ballerina.lib.activemq.util.DataBindingLog;
 import io.ballerina.lib.activemq.util.MessageMapper;
 import io.ballerina.lib.activemq.util.SessionResourceUtils;
 import io.ballerina.lib.activemq.util.SessionTransactionContext;
@@ -191,6 +192,10 @@ public final class Actions {
             }
             return createError(ACTIVEMQ_ERROR, "Failed to receive message: " + e.getMessage(), e);
         } catch (ActiveMQDatabindingException e) {
+            DataBindingLog.print(jmsMsg, state.autoAcknowledge
+                    ? "is lost, since the consumer's acknowledgement mode had already acknowledged it"
+                    : "isn't settled. Recover or roll back the consumer to have it redelivered, and dead-lettered once "
+                    + "its redeliveries run out", e);
             return createError(ACTIVEMQ_ERROR, e.getMessage(), e);
         }
     }
@@ -291,6 +296,31 @@ public final class Actions {
                         ActiveMQSettlementUtil.settleRollback(environment, sessionOf(bConsumer));
                     }
                 });
+        ActiveMQTracingUtil.traceResult(environment, result);
+        return result;
+    }
+
+    /**
+     * Hands back every message the consumer has received and not acknowledged, in client acknowledge mode. ActiveMQ
+     * redelivers them under the redelivery policy, and dead-letters them once its limit is used.
+     *
+     * @param environment the environment of the call
+     * @param bConsumer   the Ballerina consumer object
+     * @return null on success, BError on failure
+     */
+    public static Object recover(Environment environment, BObject bConsumer) {
+        traceCall(environment, bConsumer);
+        Object result = execute(bConsumer, "recover session", state -> {
+            // ActiveMQ accepts the call in the auto modes too, where there is nothing left to hand back.
+            if (state.session.getAcknowledgeMode() != Session.CLIENT_ACKNOWLEDGE) {
+                throw new JMSException(
+                        "'recover' is only valid when the consumer is configured with ackMode: CLIENT_ACKNOWLEDGE");
+            }
+            state.session.recover();
+            // A recover hands messages back, or dead-letters them, as a rollback does.
+            ActiveMQSettlementUtil.settleRollback(environment, state.session);
+            return null;
+        });
         ActiveMQTracingUtil.traceResult(environment, result);
         return result;
     }

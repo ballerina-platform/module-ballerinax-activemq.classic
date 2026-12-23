@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.activemq.listener;
 
+import io.ballerina.runtime.api.values.BObject;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
@@ -26,18 +27,22 @@ import org.testng.annotations.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
 public class ListenerTest {
     @Test
-    public void failedPostStartRegistrationClosesResourcesBeforePublishing() {
+    public void failedPostStartRegistrationClosesResourcesAndUnpublishes() {
         List<String> closeOrder = new ArrayList<>();
         MessageConsumer consumer = closeTrackingProxy(MessageConsumer.class, "consumer", closeOrder);
         Session session = closeTrackingProxy(Session.class, "session", closeOrder);
@@ -48,14 +53,76 @@ public class ListenerTest {
                 throw registrationFailure;
             }
         };
-        AtomicBoolean published = new AtomicBoolean();
+        BObject listener = startedListener();
 
-        JMSException result = expectThrows(JMSException.class,
-                () -> Listener.completeAttachment(true, receiver, consumer, session, () -> published.set(true)));
+        JMSException result = expectThrows(JMSException.class, () -> Listener.completeAttachment(listener,
+                new Listener.Attachment(objectWith(Map.of()), receiver), consumer, session));
 
         assertSame(result, registrationFailure);
-        assertFalse(published.get());
+        assertEquals(listener.getNativeData(Listener.NATIVE_ATTACHMENTS), List.of());
         assertEquals(closeOrder, List.of("consumer", "session"));
+    }
+
+    @Test
+    public void aServiceIsAttachedBeforeItConsumes() throws Exception {
+        // Consuming can deliver a message at once, and its onMessage may detach the service.
+        BObject listener = startedListener();
+        List<Object> attachedWhenConsuming = new ArrayList<>();
+        MessageReceiver receiver = new MessageReceiver(null, null, null) {
+            @Override
+            public void consume() {
+                attachedWhenConsuming.addAll((List<?>) listener.getNativeData(Listener.NATIVE_ATTACHMENTS));
+            }
+        };
+        Listener.Attachment attachment = new Listener.Attachment(objectWith(Map.of()), receiver);
+
+        Listener.completeAttachment(listener, attachment, null, null);
+
+        assertEquals(attachedWhenConsuming, List.of(attachment));
+    }
+
+    @Test
+    public void detachingStopsTheReceiverOfThatListenerOnly() throws Exception {
+        List<String> stopped = new ArrayList<>();
+        BObject service = objectWith(Map.of());
+        BObject first = startedListener();
+        BObject second = startedListener();
+        Listener.completeAttachment(first, new Listener.Attachment(service, receiver("first", stopped, null)),
+                null, null);
+        Listener.completeAttachment(second, new Listener.Attachment(service, receiver("second", stopped, null)),
+                null, null);
+
+        assertNull(Listener.detach(first, service));
+        assertEquals(stopped, List.of("first"));
+        assertNull(Listener.detach(second, service));
+        assertEquals(stopped, List.of("first", "second"));
+    }
+
+    @Test
+    public void overlappingFailedAttachmentsKeepTheEarlierOne() throws Exception {
+        List<String> stopped = new ArrayList<>();
+        BObject service = objectWith(Map.of());
+        BObject working = startedListener();
+        BObject outer = startedListener();
+        BObject inner = startedListener();
+        Listener.completeAttachment(working, new Listener.Attachment(service, receiver("working", stopped, null)),
+                null, null);
+        // The inner attachment starts while the outer one is consuming, and fails only after the outer one has.
+        CountDownLatch innerConsuming = new CountDownLatch(1);
+        CountDownLatch outerFailed = new CountDownLatch(1);
+        CompletableFuture<Void> innerAttach = CompletableFuture.runAsync(() -> expectThrows(JMSException.class,
+                () -> attachFailing(inner, service, stopped, () -> {
+                    innerConsuming.countDown();
+                    await(outerFailed);
+                })));
+        expectThrows(JMSException.class, () -> attachFailing(outer, service, stopped, () -> await(innerConsuming)));
+        outerFailed.countDown();
+        innerAttach.get(10, TimeUnit.SECONDS);
+
+        assertNull(Listener.detach(working, service));
+        assertEquals(stopped, List.of("working"));
+        assertEquals(outer.getNativeData(Listener.NATIVE_ATTACHMENTS), List.of());
+        assertEquals(inner.getNativeData(Listener.NATIVE_ATTACHMENTS), List.of());
     }
 
     @Test
@@ -93,6 +160,55 @@ public class ListenerTest {
         assertEquals(Listener.withDestinationOption("orders?Consumer.exclusive=false&consumer.exclusives=1",
                 "consumer.exclusive=true"),
                 "orders?Consumer.exclusive=false&consumer.exclusives=1&consumer.exclusive=true");
+    }
+
+    private static BObject startedListener() {
+        return objectWith(Map.of(Listener.LISTENER_STARTED, true,
+                Listener.NATIVE_ATTACHMENTS, Collections.synchronizedList(new ArrayList<>())));
+    }
+
+    private static BObject objectWith(Map<String, Object> nativeData) {
+        return (BObject) Proxy.newProxyInstance(BObject.class.getClassLoader(), new Class<?>[] {BObject.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getNativeData" -> nativeData.get((String) args[0]);
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "toString" -> "object";
+                    default -> throw new AssertionError("Unexpected operation: " + method.getName());
+                });
+    }
+
+    private static void attachFailing(BObject listener, BObject service, List<String> stopped, Runnable consuming)
+            throws JMSException {
+        Listener.completeAttachment(listener,
+                new Listener.Attachment(service, receiver("failed", stopped, consuming)), null, null);
+    }
+
+    // A receiver that records its stop. With an action, consuming runs it and then fails.
+    private static MessageReceiver receiver(String name, List<String> stopped, Runnable failingConsume) {
+        return new MessageReceiver(null, null, null) {
+            @Override
+            public void consume() throws JMSException {
+                if (failingConsume != null) {
+                    failingConsume.run();
+                    throw new JMSException("registration failed");
+                }
+            }
+
+            @Override
+            public boolean stop() {
+                stopped.add(name);
+                return false;
+            }
+        };
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static <T> T closeTrackingProxy(Class<T> type, String name, List<String> closeOrder) {

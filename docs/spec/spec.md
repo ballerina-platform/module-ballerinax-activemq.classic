@@ -39,6 +39,9 @@ If you have feedback or suggestions, start a discussion through a [GitHub issue]
    * 7.4. [Caller](#74-caller)
    * 7.5. [Message Dispatch and Failure Handling](#75-message-dispatch-and-failure-handling)
 8. [Acknowledgement Modes](#8-acknowledgement-modes)
+   * 8.1. [Automatic Acknowledgement with `receive`](#81-automatic-acknowledgement-with-receive)
+   * 8.2. [Client Acknowledgement with `receive`](#82-client-acknowledgement-with-receive)
+   * 8.3. [Data Binding Failures](#83-data-binding-failures)
 9. [Errors](#9-errors)
 10. [Samples](#10-samples)
 
@@ -103,7 +106,7 @@ public type ConnectionConfiguration record {
 | `clientID` | JMS client ID. If it is not set here, in `properties`, or through a `jms.clientID` option in the broker URL, a random UUID is used. |
 | `secureSocket` | TLS configuration. See [Secure Communication](#23-secure-communication). |
 | `optimizeAcknowledgements` | Optimizes acknowledgement processing at the cost of possible duplicates. |
-| `setAlwaysSessionAsync` | Uses asynchronous dispatch for all sessions. |
+| `setAlwaysSessionAsync` | Uses asynchronous dispatch for all sessions. A `Listener` always uses it. |
 | `prefetchPolicy` | See [Prefetch Policy](#24-prefetch-policy). |
 | `redeliveryPolicy` | See [Redelivery Policy](#25-redelivery-policy). |
 | `properties` | Additional ActiveMQ connection factory properties. |
@@ -141,7 +144,7 @@ The prefetch policy sets how many messages the broker pushes to a client ahead o
 | `durableTopicPrefetchSize` | `100` | Durable topic subscriptions |
 | `optimizeDurableTopicPrefetchSize` | `1000` | Durable topics when fast consumption is expected |
 
-Negative values return an error at initialization.
+Negative values, and values above `2147483647`, return an error at initialization.
 
 ### 2.5. Redelivery Policy
 
@@ -149,7 +152,7 @@ The redelivery policy controls how a message is retried after it is rolled back,
 
 | Field of `classic:RedeliveryPolicy` | Default | Description | Valid values |
 |---|---|---|---|
-| `maximumRedeliveries` | `6` | Retries before the message is dead-lettered. `-1` means unlimited. | `-1` or greater |
+| `maximumRedeliveries` | `6` | Retries before the message is dead-lettered. `-1` means unlimited. | `-1` to `2147483647` |
 | `initialRedeliveryDelay` | `1000` | Delay in milliseconds before the first retry. | `0` or greater |
 | `redeliveryDelay` | `1000` | Base delay in milliseconds between retries. | `0` or greater |
 | `maximumRedeliveryDelay` | `-1` | Upper limit on the delay in milliseconds. `-1` means no limit. | `-1` or greater |
@@ -159,7 +162,7 @@ The redelivery policy controls how a message is retried after it is rolled back,
 | `collisionAvoidancePercent` | `15` | Percentage of randomness to apply. | `0` to `100` |
 | `preDispatchCheck` | `true` | Checks the dispatch policy before redelivering. | |
 
-A policy can be set on the connection, or per service through `classic:ServiceConfig`. The per-service policy overrides the connection policy. Values outside the valid range return an error at initialization for a connection-level policy. A per-service policy isn't validated.
+A policy can be set on the connection, or per service through `classic:ServiceConfig`. The per-service policy overrides the connection policy. Values outside the valid range return an error at initialization for a connection-level policy. A per-service policy isn't validated, except that a count or percentage too large for ActiveMQ returns an error when the service is attached.
 
 ## 3. Destinations
 
@@ -276,7 +279,9 @@ Additional rules:
 - Union types other than `anydata` are not bound from a `TextMessage` or `MapMessage`.
 - A `MapMessage` entry that can't be represented as a `classic:Property` is dropped with a logged warning.
 - Other JMS message types can only be received as `anydata`. A plain `Message` has no body and arrives as an empty `byte[]`. An `ObjectMessage` holding a string arrives as UTF-8 `byte[]`. A `StreamMessage`, or an `ObjectMessage` holding any other non-null value, returns an error. Any other declared type is an error.
-- `receive` and `receiveNoWait` accept a read-only target type, such as `classic:Message & readonly`, but the returned value isn't actually read-only. A service's `onMessage` parameter can't be a read-only type, and attaching such a service returns an error.
+- A `byte[]` type with a fixed length, such as `byte[4]`, only binds a body of that length.
+- `receive` and `receiveNoWait` accept a target type that narrows other fields, such as a required `correlationId`. A message whose value doesn't fit, or that has none for a required field, returns an error.
+- `receive` and `receiveNoWait` accept a read-only target type, such as `classic:Message & readonly`, and return an immutable value. A service's `onMessage` parameter can't be a read-only type, and attaching such a service returns an error.
 
 A failed conversion is returned as a `classic:Error` by `receive` and `receiveNoWait`. For a service, see [Message Dispatch and Failure Handling](#75-message-dispatch-and-failure-handling).
 
@@ -352,14 +357,15 @@ public type ConsumerConfiguration record {|
 | `init(string url, *ConsumerConfiguration configurations) returns Error?` | Connects to the broker and creates the consumer. |
 | `receive(int timeoutMs = 5000, typedesc<Message> T = <>) returns T\|Error?` | Waits for a message for up to `timeoutMs` milliseconds, and returns `()` on timeout. A negative timeout returns an error. A timeout of `0` waits indefinitely. |
 | `receiveNoWait(typedesc<Message> T = <>) returns T\|Error?` | Returns a message if one is immediately available, otherwise `()`. |
-| `acknowledge(Message message) returns Error?` | Acknowledges the message and every earlier message received by the session. Meaningful only with `CLIENT_ACKNOWLEDGE`. It has no effect on a message that wasn't received from the connector. |
+| `acknowledge(Message message) returns Error?` | Acknowledges every message the consumer has received so far, including any it received after `message`. Meaningful only with `CLIENT_ACKNOWLEDGE`. It has no effect on a message that wasn't received from the connector. |
 | `'commit() returns Error?` | Commits all messages received since the last commit or rollback. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
 | `'rollback() returns Error?` | Rolls back those messages, making them available for redelivery. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
+| `recover() returns Error?` | Hands back every message received and not yet acknowledged, making them available for redelivery. Valid only with `CLIENT_ACKNOWLEDGE`. See [Client Acknowledgement with `receive`](#82-client-acknowledgement-with-receive). |
 | `close() returns Error?` | Closes the consumer and its connection. |
 
 With `SESSION_TRANSACTED`, a `receive` or `acknowledge` inside a Ballerina `transaction` block joins the consumer's session to the block, and the block's commit or rollback settles everything the session has received since its last commit or rollback.
 
-`close` can be called more than once. After `close`, `receive`, `receiveNoWait`, `'commit` and `'rollback` return an error, but `acknowledge` doesn't check whether the consumer is closed. A `receive` that is already waiting when `close` is called can return `()`. Session operations are serialized, so a `commit` or `rollback` from another strand waits for a `receive` in progress to return.
+`close` can be called more than once. After `close`, `receive`, `receiveNoWait`, `'commit`, `'rollback` and `recover` return an error, but `acknowledge` doesn't check whether the consumer is closed. A `receive` that is already waiting when `close` is called can return `()`. Session operations are serialized, so a `commit`, `rollback` or `recover` from another strand waits for a `receive` in progress to return.
 
 ## 7. Listener and Service
 
@@ -375,7 +381,7 @@ With `SESSION_TRANSACTED`, a `receive` or `acknowledge` inside a Ballerina `tran
 | `gracefulStop() returns Error?` | Stops each service's consumption the same way as `detach`, closes its consumer and session, then closes the connection. |
 | `immediateStop() returns Error?` | In this version, behaves the same as `gracefulStop`. |
 
-Closing a service's consumer and session is limited to 30 seconds. If that limit is exceeded, the operation returns an error.
+Closing a service's consumer and session is limited to 30 seconds. If that limit is exceeded, the operation returns an error. When the listener is stopped from a service's `onMessage`, the connection is closed once that `onMessage` returns, however long it takes. `detach` also returns an error if closing the consumer or session fails.
 
 ### 7.2. Service Configuration
 
@@ -426,7 +432,7 @@ The message parameter may only narrow `payload`, which follows the rules in [Rec
 
 | Function | Description |
 |---|---|
-| `acknowledge(Message message) returns Error?` | Acknowledges the message and every earlier message received by the session. Meaningful only with `CLIENT_ACKNOWLEDGE`. |
+| `acknowledge(Message message) returns Error?` | Acknowledges every message the session has received so far, including any it received after `message`. Meaningful only with `CLIENT_ACKNOWLEDGE`. |
 | `'commit() returns Error?` | Commits the session's transaction. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
 | `'rollback() returns Error?` | Rolls back the session's transaction. Rolled-back messages are redelivered according to the redelivery policy. Valid only with `SESSION_TRANSACTED`, outside a `transaction` block. |
 
@@ -441,7 +447,8 @@ Each service has its own session and receives messages one at a time, in order. 
 | `onMessage` returns normally | Handled according to the acknowledgement mode. | None. |
 | `onMessage` returns an error | The session's unsettled messages are handed back for redelivery in every acknowledgement mode. Once the redelivery policy is exhausted, they're handled by the broker's dead-letter policy, as described in [Redelivery Policy](#25-redelivery-policy). A message that `onMessage` already acknowledged or committed stays settled. | `onError` is called on every attempt. |
 | `onMessage` panics | Handed back as for a returned error. | Printed to standard error. |
-| The payload can't be bound to the declared type | Handed back as for a returned error. | `onError` is called on every attempt. |
+| The payload can't be bound to the declared type | Handed back as for a returned error. See [Data Binding Failures](#83-data-binding-failures). | `onError` is called on every attempt. |
+| The message can't be read, such as an `ObjectMessage` of an untrusted class | Handed back as for a returned error. | `onError` is called on every attempt. |
 
 In `SESSION_TRANSACTED` mode, a message that was already committed stays settled if `onMessage` fails afterwards. If `onMessage` returns normally without settling a message, for example after catching an error, call `caller->'rollback()` to retry it; otherwise the next commit acknowledges it.
 
@@ -453,10 +460,90 @@ If the service has no `onError` method, the error is printed to standard error. 
 
 | `classic:AcknowledgementMode` | Behaviour |
 |---|---|
-| `AUTO_ACKNOWLEDGE` | The session acknowledges each message automatically when `receive` returns or `onMessage` returns normally. If `onMessage` returns an error or panics, the message is redelivered instead. |
-| `CLIENT_ACKNOWLEDGE` | The application calls `acknowledge`. Acknowledging a message also acknowledges every earlier message received by the session. |
-| `DUPS_OK_ACKNOWLEDGE` | The session acknowledges lazily, which can deliver duplicates after a failure. As with `AUTO_ACKNOWLEDGE`, a message whose `onMessage` fails is redelivered. A `Listener` service on a topic acknowledges each message as in `AUTO_ACKNOWLEDGE` instead, so that a failed message can be redelivered. |
+| `AUTO_ACKNOWLEDGE` | The session acknowledges each message automatically when `receive` returns or `onMessage` returns normally. If `onMessage` returns an error or panics, the message is redelivered instead. A message that `receive` returns can't be: see [Automatic Acknowledgement with `receive`](#81-automatic-acknowledgement-with-receive). |
+| `CLIENT_ACKNOWLEDGE` | The application calls `acknowledge`, which acknowledges every message the session has received so far, not only the one it's given. To retry a message that `receive` returned, call `recover`: see [Client Acknowledgement with `receive`](#82-client-acknowledgement-with-receive). |
+| `DUPS_OK_ACKNOWLEDGE` | The session acknowledges lazily, which can deliver duplicates after a failure. A message that `receive` returns can be lost as in `AUTO_ACKNOWLEDGE`. As with `AUTO_ACKNOWLEDGE`, a message whose `onMessage` fails is redelivered. A `Listener` service on a topic acknowledges each message as in `AUTO_ACKNOWLEDGE` instead, so that a failed message can be redelivered. |
 | `SESSION_TRANSACTED` | Messages are grouped into a local transaction, ended by a Ballerina `transaction` block or, outside a block, by `'commit()` or `'rollback()`. |
+
+### 8.1. Automatic Acknowledgement with `receive`
+
+In `AUTO_ACKNOWLEDGE` mode, the default, the ActiveMQ client acknowledges a message before its `receive` call returns it. The connector converts the payload after that, and the application processes the message later still. By then the message is acknowledged, so nothing can hand it back:
+
+| Failure | `Listener` service | `receive` or `receiveNoWait` |
+|---|---|---|
+| The payload can't be converted | Redelivered under the redelivery policy, then dead-lettered. | The call returns an error, and the message is lost. |
+| Processing the message fails | Redelivered under the redelivery policy, then dead-lettered. | The message is lost. |
+| The connection or the application fails while the message is processed | Redelivered. | The message is lost. |
+
+A lost message is neither redelivered nor dead-lettered, and `redeliveryPolicy` has no effect on it. Two things cause this:
+
+- Losing a message whose processing fails is how JMS defines these modes: the session acknowledges a message once `receive` has returned it, before the application processes it.
+- Losing a message whose payload can't be converted is a limitation of ActiveMQ: its client acknowledges the message before the connector gets it, and has no way to convert the payload first.
+
+`DUPS_OK_ACKNOWLEDGE` mode behaves the same way with `receive` on a queue. On a topic, and in `AUTO_ACKNOWLEDGE` mode with `optimizeAcknowledgements` enabled, the client acknowledges messages later, in batches. The broker can then redeliver some of them if the connection is lost, but the application still has no way to have one redelivered: `recover` and `'rollback` return an error in both modes.
+
+To keep a message until it's processed, use `CLIENT_ACKNOWLEDGE` mode as described in [Client Acknowledgement with `receive`](#82-client-acknowledgement-with-receive), or use `SESSION_TRANSACTED` mode and commit once it's processed. Roll back after any failure, including an error returned by `receive`. The message is then redelivered and, once its redeliveries run out, dead-lettered:
+
+```ballerina
+classic:MessageConsumer consumer = check new (brokerUrl,
+    ackMode = classic:SESSION_TRANSACTED,
+    destination = {queueName: "orders.queue"}
+);
+
+do {
+    record {|*classic:Message; string payload;|}? message = check consumer->receive(5000);
+    if message !is () {
+        check process(message.payload);
+    }
+    check consumer->'commit();
+} on fail error e {
+    log:printError("Failed to process a message", e);
+    check consumer->'rollback();
+}
+```
+
+### 8.2. Client Acknowledgement with `receive`
+
+In `CLIENT_ACKNOWLEDGE` mode, a message that `receive` returns stays on the broker until the application calls `acknowledge` for it or for any other message the consumer has received. If processing fails, call `recover`: `receive` then returns the message again under the redelivery policy, and the message is dead-lettered once its redeliveries run out.
+
+Leaving out the `acknowledge` call isn't enough. The consumer keeps the message without returning it again, and the broker redelivers it only after the consumer closes or loses its connection. The redelivery limit isn't applied to those redeliveries, so a message that always fails is never dead-lettered.
+
+Call `recover` before the next `acknowledge`, not after it. `acknowledge` covers everything received so far, so acknowledging a later message also removes one that failed earlier. The same applies when `receive` returns an error because it couldn't convert or read a message: the consumer still holds that message. In `SESSION_TRANSACTED` mode, call `'rollback` before the next `'commit` for the same reason.
+
+```ballerina
+classic:MessageConsumer consumer = check new (brokerUrl,
+    ackMode = classic:CLIENT_ACKNOWLEDGE,
+    destination = {queueName: "orders.queue"}
+);
+
+do {
+    record {|*classic:Message; string payload;|}? message = check consumer->receive(5000);
+    if message !is () {
+        check process(message.payload);
+        check consumer->acknowledge(message);
+    }
+} on fail error e {
+    log:printError("Failed to process a message", e);
+    check consumer->recover();
+}
+```
+
+`recover` covers every message the consumer has received and not acknowledged, including one whose payload `receive` couldn't convert. They share one outcome, which the most recently received message decides: once it has used up its redeliveries, they are all dead-lettered, and until then they are all redelivered. To keep failures separate, acknowledge or recover each message before receiving the next.
+
+By default, the consumer returns no other message until the redelivery delay has passed: `receive` waits, and `receiveNoWait` returns `()`.
+
+### 8.3. Data Binding Failures
+
+A message whose payload can't be converted to the requested type is handled like any other failed message: it's redelivered under the redelivery policy and dead-lettered once its redeliveries run out.
+
+| Acknowledgement mode | `Listener` service | `receive` or `receiveNoWait` |
+|---|---|---|
+| `AUTO_ACKNOWLEDGE`, `DUPS_OK_ACKNOWLEDGE` | The connector hands the message back. | The call returns an error, and the message is lost, as described in [Automatic Acknowledgement with `receive`](#81-automatic-acknowledgement-with-receive). |
+| `CLIENT_ACKNOWLEDGE`, `SESSION_TRANSACTED` | The connector hands the message back, with the other messages the session hasn't settled. | The call returns an error, and the message stays unsettled. Call `recover` or `'rollback` to hand it back, with the other messages the consumer hasn't settled. |
+
+The message is retried even though it fails in the same way each time. JMS has no operation that rejects a single received message, and the redelivery policy decides when a message is dead-lettered. To dead-letter such a message sooner, set a lower `maximumRedeliveries`. That limit also applies to messages whose processing fails. With `-1`, the message is retried forever and is never dead-lettered.
+
+The connector prints each data binding failure to standard error, with the message ID, the destination, the reason, and what happens to the message. For a service, this includes whether the message has any redeliveries left. The payload isn't printed.
 
 ## 9. Errors
 
