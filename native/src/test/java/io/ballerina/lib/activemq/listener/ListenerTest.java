@@ -53,8 +53,10 @@ public class ListenerTest {
         AtomicBoolean published = new AtomicBoolean();
 
         JMSException result = expectThrows(JMSException.class,
-                () -> Listener.completeAttachment(true, receiver, consumer, session, () -> published.set(true),
-                        () -> published.set(false)));
+                () -> Listener.completeAttachment(receiver, consumer, session, () -> {
+                    published.set(true);
+                    return true;
+                }, () -> published.set(false)));
 
         assertSame(result, registrationFailure);
         assertFalse(published.get());
@@ -72,7 +74,7 @@ public class ListenerTest {
             }
         };
 
-        Listener.completeAttachment(true, receiver, null, null, () -> order.add("publish"),
+        Listener.completeAttachment(receiver, null, null, () -> order.add("publish"),
                 () -> order.add("unpublish"));
 
         assertEquals(order, List.of("publish", "consume"));

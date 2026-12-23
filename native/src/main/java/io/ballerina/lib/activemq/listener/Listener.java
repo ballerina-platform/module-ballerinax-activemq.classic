@@ -42,6 +42,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.ACTIVEMQ_ERROR;
 import static io.ballerina.lib.activemq.util.ActiveMQConstants.EXCLUSIVE_CONSUMER_OPTION;
@@ -144,18 +145,18 @@ public final class Listener {
             MessageReceiver receiver = new MessageReceiver(session, consumer, messageDispatcher);
             messageDispatcher.setReceiver(receiver);
             List<BObject> services = getBServices(bListener);
-            // Under the list's lock, so that start() either has this service in its copy or this sees it started.
-            synchronized (services) {
-                boolean started = Boolean.TRUE.equals(bListener.getNativeData(LISTENER_STARTED));
-                Registration registration = new Registration(bService, nativeService, receiver);
-                completeAttachment(started, receiver, consumer, session, () -> {
+            Registration registration = new Registration(bService, nativeService, receiver);
+            completeAttachment(receiver, consumer, session, () -> {
+                // Under the list's lock, so that start() either has this service in its copy or this sees it started.
+                synchronized (services) {
                     registration.publish();
                     services.add(bService);
-                }, () -> {
-                    services.remove(bService);
-                    registration.undo();
-                }, () -> cleanupPerformed.set(true));
-            }
+                    return Boolean.TRUE.equals(bListener.getNativeData(LISTENER_STARTED));
+                }
+            }, () -> {
+                services.remove(bService);
+                registration.undo();
+            }, () -> cleanupPerformed.set(true));
         } catch (JMSException | RuntimeException e) {
             if (!cleanupPerformed.get()) {
                 closeAttachResources(consumer, session, e);
@@ -200,19 +201,21 @@ public final class Listener {
         }
     }
 
-    static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer, Session session,
-                                   Runnable publish, Runnable unpublish) throws JMSException {
-        completeAttachment(started, receiver, consumer, session, publish, unpublish, () -> {
+    static void completeAttachment(MessageReceiver receiver, MessageConsumer consumer, Session session,
+                                   BooleanSupplier publish, Runnable unpublish) throws JMSException {
+        completeAttachment(receiver, consumer, session, publish, unpublish, () -> {
         });
     }
 
-    private static void completeAttachment(boolean started, MessageReceiver receiver, MessageConsumer consumer,
-                                           Session session, Runnable publish, Runnable unpublish,
-                                           Runnable cleanupMarker) throws JMSException {
+    // publish says whether the listener has started, so that the service must start consuming.
+    private static void completeAttachment(MessageReceiver receiver, MessageConsumer consumer, Session session,
+                                           BooleanSupplier publish, Runnable unpublish, Runnable cleanupMarker)
+            throws JMSException {
         try {
-            // Published first: consuming can deliver a message at once, and its onMessage may detach the service.
-            publish.run();
-            if (started) {
+            // Published first: consuming can deliver a message at once, and its onMessage may detach the service. For
+            // the same reason no lock is held while consuming starts: it waits for a delivery in progress, whose
+            // detach would wait for the lock.
+            if (publish.getAsBoolean()) {
                 receiver.consume();
             }
         } catch (JMSException | RuntimeException e) {

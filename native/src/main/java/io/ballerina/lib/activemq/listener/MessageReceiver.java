@@ -54,8 +54,12 @@ public class MessageReceiver implements MessageListener {
     private volatile JMSException closeFailure;
     // Set by a stop called from this receiver's own delivery: the close starts once that delivery returns.
     private volatile boolean closeAfterDelivery = false;
-    // Guards registering and clearing this receiver as the consumer's listener.
+    // Guards registering and clearing this receiver as the consumer's listener. It isn't held while ActiveMQ registers
+    // the listener: that waits for a delivery in progress, and a stop called from that delivery needs the lock.
     private final Object listenerLock = new Object();
+    // Whether ActiveMQ is registering this receiver, and whether a stop left clearing it until that ends.
+    private boolean registering = false;
+    private boolean clearOnceRegistered = false;
 
     private final Session session;
     private final MessageConsumer consumer;
@@ -122,13 +126,51 @@ public class MessageReceiver implements MessageListener {
      * @throws JMSException if registering the listener fails
      */
     public void consume() throws JMSException {
-        // Atomic with the stop's check and clear, so that a stop can't clear the listener between the check and the
-        // registration. A receiver stopped meanwhile, such as by a detach while the listener starts, stays stopped.
+        // A receiver stopped meanwhile, such as by a detach while the listener starts, stays stopped.
         synchronized (listenerLock) {
             if (closed.get()) {
                 return;
             }
+            registering = true;
+        }
+        try {
             this.consumer.setMessageListener(this);
+        } finally {
+            synchronized (listenerLock) {
+                registering = false;
+                if (clearOnceRegistered) {
+                    stopDeliveries();
+                }
+                listenerLock.notifyAll();
+            }
+        }
+    }
+
+    private void stopDeliveries() {
+        try {
+            this.consumer.setMessageListener(null);
+        } catch (IllegalStateException e) {
+            // The consumer is already closed, for example because its connection was closed, so nothing
+            // more can be delivered to the service.
+        } catch (JMSException e) {
+            // Closing the consumer still stops delivery, so this is only reported.
+            ERR_OUT.println("Failed to clear the message listener while stopping: " + e.getMessage());
+        }
+    }
+
+    private void awaitRegistered() {
+        boolean interrupted = false;
+        synchronized (listenerLock) {
+            while (registering) {
+                try {
+                    listenerLock.wait();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -178,14 +220,12 @@ public class MessageReceiver implements MessageListener {
                 // Already stopping, perhaps by a detach earlier in this same delivery.
                 return fromDelivery && closedSignal.getCount() > 0;
             }
-            try {
-                this.consumer.setMessageListener(null);
-            } catch (IllegalStateException e) {
-                // The consumer is already closed, for example because its connection was closed, so nothing
-                // more can be delivered to the service.
-            } catch (JMSException e) {
-                // Closing the consumer below still stops delivery, so this is only reported.
-                ERR_OUT.println("Failed to clear the message listener while stopping: " + e.getMessage());
+            // ActiveMQ delivers only once it has set the listener, so a delivery can clear it at once. Any other stop
+            // could clear it just before ActiveMQ sets it.
+            if (registering && !fromDelivery) {
+                clearOnceRegistered = true;
+            } else {
+                stopDeliveries();
             }
         }
         if (fromDelivery) {
@@ -206,6 +246,7 @@ public class MessageReceiver implements MessageListener {
     private void startClose() {
         Thread closing = new Thread(() -> {
             try {
+                awaitRegistered();
                 // Each on its own, so that a consumer that fails to close doesn't leave the session open.
                 close(this.consumer::close);
                 close(this.session::close);

@@ -30,9 +30,11 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
@@ -102,6 +104,57 @@ public class MessageReceiverTest {
         assertEquals(listeners, Collections.singletonList(null));
     }
 
+    // As in ActiveMQ, registering the listener waits for a message that is being delivered meanwhile.
+    @Test(timeOut = 20000)
+    public void stoppingFromADeliveryDoesntWaitForTheRegistration() throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        AtomicReference<Throwable> stopFailure = new AtomicReference<>();
+        MessageReceiver[] receiver = new MessageReceiver[1];
+        MessageConsumer consumer = registeringConsumer(calls, () -> {
+            Thread delivery = new Thread(() -> receiver[0].whileDelivering(() -> {
+                try {
+                    assertTrue(receiver[0].stop());
+                } catch (Throwable t) {
+                    stopFailure.set(t);
+                }
+            }));
+            delivery.start();
+            delivery.join(5000);
+            assertFalse(delivery.isAlive(), "the stop waited for the registration");
+        });
+        receiver[0] = new MessageReceiver(session(), consumer, null);
+
+        receiver[0].consume();
+        receiver[0].awaitDeferredClose();
+
+        assertNull(stopFailure.get());
+        assertEquals(calls, List.of("register", "clear", "registered", "close"));
+    }
+
+    @Test(timeOut = 20000)
+    public void stoppingFromElsewhereClearsTheListenerOnceRegistered() throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        MessageReceiver[] receiver = new MessageReceiver[1];
+        CountDownLatch stopped = new CountDownLatch(1);
+        MessageConsumer consumer = registeringConsumer(calls, () -> {
+            new Thread(() -> {
+                try {
+                    receiver[0].stop();
+                    stopped.countDown();
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }).start();
+            assertFalse(stopped.await(300, TimeUnit.MILLISECONDS), "the stop should wait for the registration");
+        });
+        receiver[0] = new MessageReceiver(session(), consumer, null);
+
+        receiver[0].consume();
+
+        assertTrue(stopped.await(5, TimeUnit.SECONDS));
+        assertEquals(calls, List.of("register", "registered", "clear", "close"));
+    }
+
     @Test(timeOut = 20000)
     public void aConsumerThatFailsToCloseDoesntLeaveTheSessionOpen() {
         AtomicBoolean sessionClosed = new AtomicBoolean();
@@ -128,6 +181,26 @@ public class MessageReceiverTest {
     @FunctionalInterface
     private interface Close {
         void run() throws Exception;
+    }
+
+    private static MessageConsumer registeringConsumer(List<String> calls, Close whileRegistering) {
+        return (MessageConsumer) Proxy.newProxyInstance(MessageConsumer.class.getClassLoader(),
+                new Class<?>[] {MessageConsumer.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "setMessageListener" -> {
+                            if (args[0] == null) {
+                                calls.add("clear");
+                            } else {
+                                calls.add("register");
+                                whileRegistering.run();
+                                calls.add("registered");
+                            }
+                        }
+                        case "close" -> calls.add("close");
+                        default -> throw new AssertionError("Unexpected JMS operation: " + method.getName());
+                    }
+                    return null;
+                });
     }
 
     private static MessageConsumer consumer(Close close) {

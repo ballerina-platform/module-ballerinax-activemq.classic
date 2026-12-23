@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `PrefetchPolicy` and `RedeliveryPolicy` values above the 32-bit range silently becoming other values, such as
   `4294967296` becoming `0`. Such a count now returns an error, and delays are no longer limited to that range.
 - Fixed a service attached to a started `Listener` failing to `detach` itself in the `onMessage` of a message that
-  arrived while it was being attached.
+  arrived while it was being attached, or the `attach` and the `detach` waiting for each other forever.
 - Fixed `gracefulStop` and `immediateStop` called from an `onMessage` that then runs for more than 30 seconds leaving
   the connection open.
 - Fixed a consumer that fails to close leaving its session open when a service is detached or its `Listener` stops.
