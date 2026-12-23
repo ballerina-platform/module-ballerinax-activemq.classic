@@ -357,6 +357,7 @@ function testItAckAutoBindingFailureIsDeadLettered() returns error? {
     } service object {
         remote function onMessage(record {|*Message; int payload;|} message) returns error? {
             countFailedHandlerDelivery("it-ack-auto-bindfail");
+            return error(string `the payload was bound as ${message.payload}`);
         }
 
         remote function onError(Error err) returns error? {
@@ -377,6 +378,7 @@ function testItAckDupsOkBindingFailureIsDeadLettered() returns error? {
     } service object {
         remote function onMessage(record {|*Message; int payload;|} message) returns error? {
             countFailedHandlerDelivery("it-ack-dups-bindfail");
+            return error(string `the payload was bound as ${message.payload}`);
         }
 
         remote function onError(Error err) returns error? {
